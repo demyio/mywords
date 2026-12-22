@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { Readable } from 'node:stream';
 
 const issuer = 'https://auth.openai.com';
 const resource = 'https://api.openai.com/v1';
@@ -7,6 +8,7 @@ const dynamicClient = 'dynamic_agent_client';
 const requiredScopes = ['openid', 'resource.invoke', 'chatgpt.tokens.use.direct'];
 const requestedScopes = ['openid', 'profile', 'email', 'offline_access', ...requiredScopes.slice(1)];
 export const luna = 'gpt-6-luna';
+const reasoningEffort = 'medium';
 export const secret = () => randomBytes(32).toString('base64url');
 
 export class Diagnostic extends Error {}
@@ -106,6 +108,28 @@ export function verifyIdentity(token, keys, { clientId, nonce, now = Date.now() 
   }
 }
 
+const knownErrorCodes = new Set([
+  'invalid_grant', 'invalid_client', 'model_not_found', 'invalid_request_error', 'server_error', 'rate_limit_exceeded',
+  'subscription_sharing_user_not_eligible', 'subscription_sharing_usage_limit_exceeded',
+  'subscription_sharing_usage_unavailable', 'subscription_sharing_unsupported_capability',
+  'subscription_sharing_route_not_supported', 'subscription_sharing_invalid_user',
+  'subscription_sharing_user_unavailable', 'chatpass_v2_scope_not_authorized',
+  'chatpass_v2_invalid_authorization_context',
+]);
+
+function errorCode(body) {
+  const code = body?.error?.code ?? body?.error ?? body?.code;
+  return knownErrorCodes.has(code) ? ' (' + code + ')' : '';
+}
+
+function responseMetadata(response) {
+  const requestId = response.headers.get('x-request-id');
+  const mime = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+  const id = typeof requestId === 'string' && /^req[-_][a-zA-Z0-9_-]{1,120}$/.test(requestId) ? requestId : 'unavailable';
+  const recognizedMime = /^(application|text|binary)\/[a-z0-9][a-z0-9.+_-]{0,60}$/.test(mime ?? '') ? mime : 'unavailable';
+  return ' [HTTP ' + response.status + ', MIME ' + recognizedMime + ', request ID ' + id + ']';
+}
+
 async function request(url, stage, options = {}, fetcher = fetch) {
   const response = await fetcher(url, {
     ...options,
@@ -113,19 +137,8 @@ async function request(url, stage, options = {}, fetcher = fetch) {
     signal: AbortSignal.timeout(stage === 'Responses' ? 120_000 : 20_000),
   }).catch(() => fail(stage + ' could not reach OpenAI or timed out.'));
   if (!response.ok) {
-    const requestId = response.headers.get('x-request-id');
     const body = await response.json().catch(() => null);
-    const code = body?.error?.code ?? body?.error;
-    const knownCodes = new Set([
-      'invalid_grant', 'invalid_client', 'model_not_found', 'subscription_sharing_user_not_eligible',
-      'subscription_sharing_usage_limit_exceeded', 'subscription_sharing_usage_unavailable',
-      'subscription_sharing_unsupported_capability', 'subscription_sharing_route_not_supported',
-      'subscription_sharing_invalid_user', 'subscription_sharing_user_unavailable',
-      'chatpass_v2_scope_not_authorized', 'chatpass_v2_invalid_authorization_context',
-    ]);
-    const id = typeof requestId === 'string' && /^req_[a-zA-Z0-9]{1,120}$/.test(requestId) ? ', ' + requestId : '';
-    const details = knownCodes.has(code) ? ', ' + code : '';
-    fail(stage + ' returned HTTP ' + response.status + details + id + '.');
+    fail(stage + ' returned an error' + errorCode(body) + responseMetadata(response) + '.');
   }
   return response;
 }
@@ -161,40 +174,90 @@ export async function exchangeAuthorization(params, attempt, fetcher = fetch) {
   };
 }
 
-export async function readTranslation(response) {
-  if (!response.body || !response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) {
-    fail('Responses did not return an event stream.');
+function validateResponseSettings(body, reject) {
+  if (body?.model != null && body.model !== luna) reject('Responses reported a model other than GPT-6 Luna');
+  if (body?.reasoning?.effort != null && body.reasoning.effort !== reasoningEffort) {
+    reject('Responses reported reasoning effort other than medium');
   }
-  const { Readable } = await import('node:stream');
+}
+
+function completedText(body, deltas, reject) {
+  if (body?.error != null) reject('Responses returned an error' + errorCode(body));
+  const messageText = Array.isArray(body?.output)
+    ? body.output.filter((item) => item?.type === 'message' && item.role === 'assistant' && Array.isArray(item.content))
+      .flatMap((item) => item.content.filter((part) => part?.type === 'output_text' && typeof part.text === 'string'))
+      .map((part) => part.text).join('\n')
+    : '';
+  const output = messageText || (typeof body?.output_text === 'string' ? body.output_text : '');
+  const translation = (output || deltas).trim();
+  if (!translation) reject('Responses completed without a translation');
+  return translation;
+}
+
+export async function readTranslation(response) {
+  const reject = (message) => fail(message + responseMetadata(response) + '.');
+  if (!response.body) reject('Responses returned an empty body');
   const input = Readable.fromWeb(response.body);
   const lines = createInterface({ input, crlfDelay: Infinity });
   const data = [];
+  const json = [];
+  let format;
+  let size = 0;
   let text = '';
   try {
-    for await (const line of lines) {
+    for await (const rawLine of lines) {
+      const line = size === 0 ? rawLine.replace(/^\uFEFF/, '') : rawLine;
+      size += line.length + 1;
+      if (size > 1_048_576) reject('Responses exceeded the prototype response size limit');
+      if (!format && line.trim()) {
+        if (line.trimStart().startsWith('{')) {
+          format = 'json';
+        } else if (/^(?:data|event|id|retry)(?::|$)|^:/.test(line)) {
+          format = 'sse';
+        } else {
+          reject('Responses did not return JSON or a valid event stream');
+        }
+      }
+      if (format === 'json') {
+        json.push(line);
+        continue;
+      }
+      if (line === 'data') data.push('');
       if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
       if (line !== '' || data.length === 0) continue;
       const raw = data.join('\n');
       data.length = 0;
       if (raw === '[DONE]') break;
       const event = JSON.parse(raw);
+      if (!event || typeof event.type !== 'string') reject('Responses returned a malformed stream event');
+      validateResponseSettings(event.response, reject);
+      validateResponseSettings(event, reject);
       if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') text += event.delta;
       if (['response.failed', 'response.incomplete', 'error'].includes(event.type)) {
-        fail('Responses stream ended with ' + event.type + '.');
+        reject('Responses stream ended with ' + event.type + errorCode(event.response ?? event));
       }
       if (event.type === 'response.completed') {
-        if (!text.trim()) fail('Responses completed without a translation.');
-        return text.trim();
+        if (event.response?.status != null && event.response.status !== 'completed') {
+          reject('Responses reported a noncompleted result');
+        }
+        return completedText(event.response, text, reject);
       }
+    }
+    if (format === 'json') {
+      const body = JSON.parse(json.join('\n'));
+      if (body?.error != null || body?.type === 'error') reject('Responses returned an error' + errorCode(body));
+      validateResponseSettings(body, reject);
+      if (body?.status !== 'completed') reject('Responses returned JSON without a completed response');
+      return completedText(body, '', reject);
     }
   } catch (error) {
     if (error instanceof Diagnostic) throw error;
-    fail('The Responses stream could not be read.');
+    reject('The Responses body could not be read');
   } finally {
     lines.close();
     input.destroy();
   }
-  fail('Responses stream ended before completion.');
+  reject(format === 'sse' ? 'Responses stream ended before completion' : 'Responses returned an empty body');
 }
 
 export async function translate(accessToken, fetcher = fetch) {
@@ -209,7 +272,7 @@ export async function translate(accessToken, fetcher = fetch) {
     headers: { ...headers, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     body: JSON.stringify({
       model: model.slug,
-      reasoning: { effort: 'medium' },
+      reasoning: { effort: reasoningEffort },
       input: [{
         role: 'user',
         content: 'Give 4 natural Ukrainian translations for the English noun “trade-off”. Rank the most general first. For each Ukrainian option, include a short Ukrainian usage note and one short English example with a Ukrainian translation. Keep it concise.',

@@ -125,3 +125,73 @@ test('the catalog blocks an unlisted Luna and never falls back to another model'
   };
   await assert.rejects(translate('test-access', fetcher), /Luna .* is unavailable/);
 });
+
+test('a valid event stream works with missing or incorrect Content-Type', async () => {
+  const event = {
+    type: 'response.completed',
+    response: {
+      status: 'completed',
+      model: luna,
+      reasoning: { effort: 'medium' },
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'компроміс' }] }],
+    },
+  };
+  const stream = '\uFEFF: preparing\r\nevent: response.completed\r\ndata: ' + JSON.stringify(event) + '\r\n\r\n';
+  assert.equal(await readTranslation(new Response(stream, {
+    headers: { 'Content-Type': 'application/octet-stream' },
+  })), 'компроміс');
+  assert.equal(await readTranslation(new Response(Buffer.from(stream))), 'компроміс');
+});
+
+test('completed JSON extracts only assistant output text', async () => {
+  const body = {
+    status: 'completed',
+    model: luna,
+    reasoning: { effort: 'medium' },
+    output: [
+      { type: 'reasoning', content: [{ type: 'reasoning_text', text: 'internal' }] },
+      { type: 'message', role: 'assistant', content: [
+        { type: 'output_text', text: 'компроміс' },
+        { type: 'output_text', text: 'баланс між перевагами й недоліками' },
+      ] },
+    ],
+  };
+  assert.equal(await readTranslation(Response.json(body)), 'компроміс\nбаланс між перевагами й недоліками');
+  assert.equal(await readTranslation(new Response(JSON.stringify({ ...body, output: undefined, output_text: 'компроміс' }), {
+    headers: { 'Content-Type': 'text/event-stream' },
+  })), 'компроміс');
+  await assert.rejects(readTranslation(Response.json({ ...body, status: 'incomplete' })), /without a completed response/);
+});
+
+test('successful HTTP envelopes still reject API errors and incompatible model or effort', async () => {
+  const error = { code: 'subscription_sharing_unsupported_capability', message: 'never print this' };
+  const safeFailure = { status: 'failed', error };
+  await assert.rejects(readTranslation(Response.json(safeFailure)), (failure) => {
+    assert.match(failure.message, /subscription_sharing_unsupported_capability/);
+    assert.doesNotMatch(failure.message, /never print this/);
+    return true;
+  });
+  await assert.rejects(readTranslation(eventStream([{ type: 'response.failed', response: safeFailure }])),
+    /response.failed.*subscription_sharing_unsupported_capability/);
+
+  const body = { status: 'completed', model: luna, reasoning: { effort: 'medium' }, output_text: 'компроміс' };
+  await assert.rejects(readTranslation(Response.json({ ...body, model: 'gpt-6-sol' })), /model other than GPT-6 Luna/);
+  await assert.rejects(readTranslation(eventStream([
+    { type: 'response.created', response: { model: luna, reasoning: { effort: 'low' } } },
+    { type: 'response.completed', response: body },
+  ])), /effort other than medium/);
+});
+
+test('an invalid body reports status, MIME and request ID without exposing the body', async () => {
+  await assert.rejects(readTranslation(new Response('<html>secret response body</html>', {
+    status: 202,
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Request-Id': 'req_123abc' },
+  })), (error) => {
+    assert.match(error.message, /HTTP 202, MIME text\/html, request ID req_123abc/);
+    assert.doesNotMatch(error.message, /secret response body/);
+    return true;
+  });
+  await assert.rejects(readTranslation(new Response('{invalid json;', {
+    headers: { 'Content-Type': 'application/json', 'X-Request-Id': 'unrecognized header text' },
+  })), /HTTP 200, MIME application\/json, request ID unavailable/);
+});
