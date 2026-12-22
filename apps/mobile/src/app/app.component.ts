@@ -1,12 +1,14 @@
 import {
-  Component, computed, DestroyRef, ElementRef, inject, signal, viewChild,
+  afterNextRender, Component, computed, DestroyRef, ElementRef, inject, Injector, signal, viewChild,
 } from '@angular/core';
 import { IonApp, IonIcon } from '@ionic/angular/standalone';
 import {
   dictionaryWords, deleteWord, emptyStudy, grade, reviewAgain, saveWord, startDuePractice,
   type SaveResult, type StudyState, type Word, type WordDraft,
 } from '@mywords/core';
-import { journal, journalOutline, checkmark, close, add, searchOutline, languageOutline } from 'ionicons/icons';
+import {
+  add, chevronBack, checkmark, close, journal, journalOutline, languageOutline, searchOutline, settingsOutline,
+} from 'ionicons/icons';
 import { chatGPT, chatGPTErrorCode, nativeChatGPT, type Connection } from './chatgpt';
 import { StudyStore } from './study-store';
 
@@ -27,6 +29,7 @@ function sameWord(expected: Word, actual?: Word): boolean {
 })
 export class AppComponent {
   private readonly store = inject(StudyStore);
+  private readonly injector = inject(Injector);
   private readonly state = signal(emptyStudy());
   private retryAction?: () => void;
   private toastTimer?: ReturnType<typeof setTimeout>;
@@ -36,13 +39,18 @@ export class AppComponent {
   private translationTask?: AbortController;
   private connectionCheck?: AbortController;
   private readonly screen = viewChild<ElementRef<HTMLElement>>('screen');
+  private readonly settingsHeading = viewChild<ElementRef<HTMLHeadingElement>>('settingsHeading');
+  private readonly settingsButton = viewChild<ElementRef<HTMLButtonElement>>('settingsButton');
+  private readonly accountStatus = viewChild<ElementRef<HTMLElement>>('accountStatus');
 
-  readonly icons = { journal, journalOutline, checkmark, close, add, searchOutline, languageOutline };
+  readonly icons = {
+    add, chevronBack, checkmark, close, journal, journalOutline, languageOutline, searchOutline, settingsOutline,
+  };
   readonly nativeChatGPT = nativeChatGPT;
-  private readonly chatGPTConnection = signal<Connection>({ connected: false });
-  readonly chatGPTConnected = computed(() => this.chatGPTConnection().connected);
-  readonly canForgetChatGPT = computed(() =>
-    !this.chatGPTConnected() && !!this.chatGPTConnection().hasRegistration);
+  readonly settingsOpen = signal(false);
+  readonly chatGPTConnection = signal<Connection | null>(null);
+  readonly checkingConnection = signal(false);
+  readonly accountError = signal('');
   readonly disconnecting = signal(false);
   readonly translationPhase = signal<TranslationPhase | null>(null);
   readonly translationOptions = signal<string[]>([]);
@@ -99,6 +107,24 @@ export class AppComponent {
     if (tab === 'practice' && !this.error()) this.refresh();
   }
 
+  openSettings(): void {
+    this.settingsOpen.set(true);
+    this.scrollToTop();
+    if (!this.disconnecting()) {
+      this.accountError.set('');
+      this.checkConnection();
+    }
+    afterNextRender(() => this.settingsHeading()?.nativeElement.focus(), { injector: this.injector });
+  }
+
+  closeSettings(): void {
+    if (this.disconnecting()) return;
+    this.connectionCheck?.abort();
+    this.settingsOpen.set(false);
+    this.scrollToTop();
+    afterNextRender(() => this.settingsButton()?.nativeElement.focus(), { injector: this.injector });
+  }
+
   private refresh(): void {
     this.update(state => startDuePractice(state, Date.now()), () => this.loaded.set(true));
   }
@@ -138,14 +164,12 @@ export class AppComponent {
     this.error.set('');
     this.retryAction = undefined;
     this.scrollToTop();
-    this.checkConnection();
   }
 
   cancelEditor(): void {
     const editor = this.editor();
     if (!editor || this.busy()) return;
     this.clearTranslation();
-    this.connectionCheck?.abort();
     this.editor.set(null);
     this.duplicate.set(null);
     this.error.set('');
@@ -170,7 +194,6 @@ export class AppComponent {
     void this.runTranslation('checking', async (english, signal) => {
       const connection = await chatGPT.status(signal);
       if (signal.aborted) return;
-      this.chatGPTConnection.set(connection);
       if (connection.connected) {
         await this.loadTranslations(english, signal);
       } else {
@@ -185,7 +208,6 @@ export class AppComponent {
     void this.runTranslation('signing-in', async (english, signal) => {
       await chatGPT.signIn(signal);
       if (signal.aborted) return;
-      this.chatGPTConnection.set({ connected: true });
       await this.loadTranslations(english, signal);
     });
   }
@@ -209,39 +231,43 @@ export class AppComponent {
     this.ukrainianInput()?.nativeElement.focus();
   }
 
-  async disconnectChatGPT(): Promise<void> {
-    if (this.disconnecting()) return;
-    this.connectionCheck?.abort();
-    this.clearTranslation();
+  async disconnectChatGPT(event: Event): Promise<void> {
+    const connection = this.chatGPTConnection();
+    if (this.disconnecting() || this.checkingConnection() ||
+        !(connection?.connected || connection?.hasRegistration)) return;
+    if (event.currentTarget === document.activeElement) this.accountStatus()?.nativeElement.focus();
+    this.accountError.set('');
     this.disconnecting.set(true);
-    const forgetting = this.canForgetChatGPT();
     try {
       await chatGPT.disconnect();
       this.chatGPTConnection.set({ connected: false });
     } catch (error) {
       if (chatGPTErrorCode(error) === 'REVOCATION_UNCONFIRMED') {
         this.chatGPTConnection.set({ connected: false });
-        this.translationError.set('Disconnected from MyWords. ChatGPT could not confirm that access was revoked.');
+        this.accountError.set('Disconnected from MyWords. ChatGPT could not confirm that access was revoked.');
       } else {
-        this.translationError.set(forgetting
-          ? 'Couldn’t forget the saved ChatGPT account. Try again.'
-          : 'Couldn’t confirm that ChatGPT disconnected. Try again.');
+        this.accountError.set(connection.connected
+          ? 'Couldn’t confirm that ChatGPT disconnected. Try again.'
+          : 'Couldn’t forget the saved ChatGPT account. Try again.');
+        if (this.settingsOpen()) this.checkConnection();
       }
     } finally {
       this.disconnecting.set(false);
-      this.checkConnection();
     }
   }
 
-  private checkConnection(): void {
+  checkConnection(): void {
     this.connectionCheck?.abort();
-    if (this.disconnecting()) return;
     const check = new AbortController();
     this.connectionCheck = check;
+    this.checkingConnection.set(true);
+    this.chatGPTConnection.set(null);
     void chatGPT.status(check.signal).then(connection => {
       if (!check.signal.aborted) this.chatGPTConnection.set(connection);
     }).catch(() => {
-      // Reading and saving words works even when ChatGPT cannot be reached.
+      // An unavailable service leaves the account status unknown.
+    }).finally(() => {
+      if (!check.signal.aborted) this.checkingConnection.set(false);
     });
   }
 
@@ -258,7 +284,6 @@ export class AppComponent {
 
   private async runTranslation(phase: TranslationPhase,
     action: (english: string, signal: AbortSignal) => Promise<void>): Promise<void> {
-    this.connectionCheck?.abort();
     this.clearTranslation();
     const task = new AbortController();
     this.translationTask = task;
@@ -269,13 +294,9 @@ export class AppComponent {
       if (task.signal.aborted) return;
       const code = chatGPTErrorCode(error);
       if (code === 'SIGN_IN_REQUIRED') {
-        this.chatGPTConnection.update(connection => ({ ...connection, connected: false }));
         this.translationError.set('Request suggestions to sign in to ChatGPT again.');
       } else {
         this.handleTranslationError(code);
-      }
-      if (code === 'SIGN_IN_REQUIRED' || this.translationPhase() !== 'checking') {
-        this.checkConnection();
       }
     } finally {
       if (!task.signal.aborted) {
@@ -386,7 +407,6 @@ export class AppComponent {
 
   private finishEditor(message: string): void {
     this.clearTranslation();
-    this.connectionCheck?.abort();
     this.editor.set(null);
     this.query.set('');
     this.selectTab('dictionary');

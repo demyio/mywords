@@ -20,7 +20,7 @@ Run `npm start` to start the Angular app and its local ChatGPT service. Use the 
 
 The web service listens on `127.0.0.1:4319`. The Angular dev proxy forwards same-origin requests from either `http://localhost:4200` or `http://127.0.0.1:4200`. To run a second instance, set both ports, for example `PORT=4201 MYWORDS_CHATGPT_PORT=4320 npm start`. A custom service port uses a separate ChatGPT connection. The static build contains the offline web app. The local service is intended for use on your own machine.
 
-The web service stores your connection in `~/.config/mywords-chatgpt/session.json` in an owner-only directory with an owner-only file. Suggestions use your ChatGPT plan and require Luna to be available for that account. Disconnect in MyWords to end the session and clear the saved account, then sign in again to change accounts. If MyWords cannot confirm revocation, use [ChatGPT Settings](https://chatgpt.com/settings) to disconnect the app. Review app usage in [ChatGPT Usage](https://chatgpt.com/settings/usage).
+The web service stores your connection in `~/.config/mywords-chatgpt/session.json` in an owner-only directory with an owner-only file. Suggestions use your ChatGPT plan and require Luna to be available for that account. Open **Settings** using the gear in **Dictionary** to disconnect ChatGPT and clear the saved account. If your session has expired, choose **Forget ChatGPT account**. Request suggestions again in the word editor to sign in with a different account. If MyWords cannot confirm revocation, use [ChatGPT Settings](https://chatgpt.com/settings) to disconnect the app. Review app usage in [ChatGPT Usage](https://chatgpt.com/settings/usage).
 
 See OpenAI’s [Sign in with ChatGPT guide](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), [session guide](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions), and [inference guide](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
 
@@ -32,7 +32,7 @@ npx playwright install chromium webkit
 npm run test:e2e
 ```
 
-Vitest covers the review rules and IndexedDB transactions. Node tests cover the local ChatGPT request, sign-in, refresh, and disconnect flows with mocked OpenAI responses. Playwright exercises the editor, Dictionary, Practice, and reload behavior in Chromium and WebKit.
+Vitest covers the review rules and IndexedDB transactions. Node tests cover the local ChatGPT request, sign-in, refresh, and disconnect flows with mocked OpenAI responses. Playwright exercises the editor, ChatGPT Settings, Dictionary, Practice, and reload behavior in Chromium and WebKit.
 
 ## Review and storage
 

@@ -1,6 +1,6 @@
 <ion-app>
   <div class="app-shell">
-    <main #screen class="screen" [class.editor-screen]="editor()">
+    <main #screen class="screen" [class.editor-screen]="editor()" [class.settings-screen]="settingsOpen()">
       @if (editor(); as form) {
         <button type="button" class="cancel" [disabled]="busy()" (click)="cancelEditor()">Cancel</button>
         <h1>{{ form.word ? 'Edit Word' : 'Add Word' }}</h1>
@@ -58,16 +58,6 @@
                 }
               </ul>
             }
-            @if (chatGPTConnected() || canForgetChatGPT()) {
-              <button type="button" class="text-button translation-link"
-                [disabled]="disconnecting() || busy()" (click)="disconnectChatGPT()">
-                @if (canForgetChatGPT()) {
-                  {{ disconnecting() ? 'Forgetting…' : 'Forget ChatGPT account' }}
-                } @else {
-                  {{ disconnecting() ? 'Disconnecting…' : 'Disconnect ChatGPT' }}
-                }
-              </button>
-            }
           </div>
 
           @if (duplicate(); as word) {
@@ -90,6 +80,48 @@
             </button>
           }
         </div>
+      } @else if (settingsOpen()) {
+        <button type="button" class="cancel settings-back" [disabled]="disconnecting()" (click)="closeSettings()">
+          <ion-icon [icon]="icons.chevronBack" aria-hidden="true"></ion-icon>
+          Dictionary
+        </button>
+        <h1 #settingsHeading tabindex="-1">Settings</h1>
+
+        <section class="account-settings" aria-labelledby="chatgpt-heading">
+          <h2 id="chatgpt-heading">ChatGPT</h2>
+          <p #accountStatus class="account-status" role="status" tabindex="-1">
+            @if (checkingConnection()) {
+              Checking ChatGPT connection…
+            } @else if (chatGPTConnection(); as connection) {
+              @if (disconnecting()) {
+                {{ connection.connected ? 'Disconnecting…' : 'Forgetting…' }}
+              } @else if (connection.connected) {
+                Connected
+              } @else if (connection.hasRegistration) {
+                ChatGPT account saved. Request suggestions in the word editor to sign in again.
+              } @else {
+                Disconnected. Request suggestions in the word editor to connect.
+              }
+            } @else {
+              Couldn’t check the ChatGPT connection.
+            }
+          </p>
+          @if (!checkingConnection()) {
+            @if (chatGPTConnection(); as connection) {
+              @if (connection.connected || connection.hasRegistration) {
+                <button type="button" class="action secondary" [disabled]="disconnecting()"
+                  (click)="disconnectChatGPT($event)">
+                  {{ connection.connected ? 'Disconnect ChatGPT' : 'Forget ChatGPT account' }}
+                </button>
+              }
+            } @else {
+              <button type="button" class="action secondary" (click)="checkConnection()">Retry</button>
+            }
+          }
+          @if (accountError(); as message) {
+            <p class="account-error" role="alert">{{ message }}</p>
+          }
+        </section>
       } @else if (tab() === 'practice') {
         <h1>Practice</h1>
         @if (loaded()) {
@@ -139,6 +171,9 @@
       } @else {
         <header class="dictionary-heading">
           <h1>Dictionary</h1>
+          <button #settingsButton type="button" class="settings-button" aria-label="Settings" (click)="openSettings()">
+            <ion-icon [icon]="icons.settingsOutline" aria-hidden="true"></ion-icon>
+          </button>
           @if (loaded() && words().length) {
             <p aria-live="polite">
               @if (query().trim()) {
@@ -191,19 +226,19 @@
         }
       }
 
-      @if (error()) {
+      @if (!settingsOpen() && error()) {
         <div class="storage-error">
           <p role="alert">{{ error() }}</p>
           @if (error().includes('Try again')) {
             <button type="button" class="text-button" (click)="retry()">Retry</button>
           }
         </div>
-      } @else if (!loaded()) {
+      } @else if (!settingsOpen() && !loaded()) {
         <p class="loading" role="status">Loading words…</p>
       }
     </main>
 
-    @if (!editor()) {
+    @if (!editor() && !settingsOpen()) {
       <nav class="bottom-nav" aria-label="Main navigation">
         <button type="button" [attr.aria-current]="tab() === 'practice' ? 'page' : null" (click)="selectTab('practice')">
           <span class="flashcard-icon" aria-hidden="true"><span></span></span>
