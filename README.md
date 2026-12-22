@@ -14,6 +14,16 @@ npm start
 
 Open [MyWords on localhost](http://localhost:4200). Run `npm run build` to produce the static app in `apps/mobile/dist/browser`.
 
+## ChatGPT translation suggestions
+
+Run `npm start` to start the Angular app and its local ChatGPT service. Use the suggestion control in the word editor and follow **Continue with ChatGPT** to approve plan access. For each request, the service sends the current English entry to OpenAI and asks GPT-6 Luna for up to five Ukrainian translations at medium reasoning. Suggestions only enter your dictionary when you save the card. Existing manual entry and practice work offline.
+
+The web service listens on `127.0.0.1:4319`. The Angular dev proxy forwards same-origin requests from either `http://localhost:4200` or `http://127.0.0.1:4200`. To run a second instance, set both ports, for example `PORT=4201 MYWORDS_CHATGPT_PORT=4320 npm start`. A custom service port uses a separate ChatGPT connection. The static build contains the offline web app. The local service is intended for use on your own machine.
+
+The web service stores your connection in `~/.config/mywords-chatgpt/session.json` in an owner-only directory with an owner-only file. Suggestions use your ChatGPT plan and require Luna to be available for that account. Disconnect in MyWords to end the session and clear the saved account, then sign in again to change accounts. If MyWords cannot confirm revocation, use [ChatGPT Settings](https://chatgpt.com/settings) to disconnect the app. Review app usage in [ChatGPT Usage](https://chatgpt.com/settings/usage).
+
+See OpenAI’s [Sign in with ChatGPT guide](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), [session guide](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions), and [inference guide](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
+
 ## Checks
 
 ```sh
@@ -22,7 +32,7 @@ npx playwright install chromium webkit
 npm run test:e2e
 ```
 
-Vitest covers the review rules and IndexedDB transactions. Playwright exercises the editor, Dictionary, Practice, and reload behavior in Chromium and WebKit.
+Vitest covers the review rules and IndexedDB transactions. Node tests cover the local ChatGPT request, sign-in, refresh, and disconnect flows with mocked OpenAI responses. Playwright exercises the editor, Dictionary, Practice, and reload behavior in Chromium and WebKit.
 
 ## Review and storage
 
@@ -36,6 +46,8 @@ The app stores the dictionary, review progress, and unfinished queue in IndexedD
 
 Use Xcode with an installed iOS Simulator runtime. The app targets iOS 16.0 and later to stay within the Angular 20 Safari baseline. The dictionary and review queue are stored on the device, and the app bundles its interface and fonts for offline use. [Angular 20 browser support](https://v20.angular.dev/reference/versions#browser-support)
 
+On iPhone, translation suggestions use the app’s own ChatGPT connection. MyWords opens a Safari sign-in sheet and saves the approved connection in the iOS Keychain. The iPhone app can request suggestions independently of the web app and its local Node service.
+
 From the repository root, sync the web build and open the native project:
 
 ```sh
@@ -43,7 +55,7 @@ npm run ios:sync
 open apps/mobile/ios/App/App.xcodeproj
 ```
 
-Choose the App scheme and an iOS simulator in Xcode, then run the app. For a command-line simulator build:
+Choose the App scheme and an iOS simulator in Xcode, then run the app with Xcode’s default signing so the app can use the Keychain. For a build-only check without signing:
 
 ```sh
 xcodebuild -project apps/mobile/ios/App/App.xcodeproj -scheme App \

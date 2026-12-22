@@ -26,7 +26,10 @@
         },
         "serve": {
           "builder": "@angular/build:dev-server",
-          "options": { "buildTarget": "mobile:build:development" }
+          "options": {
+            "buildTarget": "mobile:build:development",
+            "proxyConfig": "proxy.conf.cjs"
+          }
         }
       }
     }

@@ -11,10 +11,16 @@ export const luna = 'gpt-6-luna';
 const reasoningEffort = 'medium';
 export const secret = () => randomBytes(32).toString('base64url');
 
-export class Diagnostic extends Error {}
-const fail = (message) => { throw new Diagnostic(message); };
+export class Diagnostic extends Error {
+  constructor(message, { code, status } = {}) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+const fail = (message, details) => { throw new Diagnostic(message, details); };
 
-export function beginAuthorization(redirectUri, hostId, registration) {
+export function beginAuthorization(redirectUri, hostId, registration, { promptConsent = false } = {}) {
   const verifier = secret();
   const state = secret();
   const nonce = secret();
@@ -32,6 +38,7 @@ export function beginAuthorization(redirectUri, hostId, registration) {
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
   });
   if (!registration) url.searchParams.set('agent_name_hint', 'MyWords');
+  if (promptConsent) url.searchParams.set('prompt', 'consent');
   return { verifier, state, nonce, redirectUri, registration, url };
 }
 
@@ -109,7 +116,8 @@ export function verifyIdentity(token, keys, { clientId, nonce, now = Date.now() 
 }
 
 const knownErrorCodes = new Set([
-  'invalid_grant', 'invalid_client', 'model_not_found', 'invalid_request_error', 'server_error', 'rate_limit_exceeded',
+  'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated',
+  'refresh_token_reused', 'invalid_grant', 'invalid_client', 'model_not_found', 'invalid_request_error', 'server_error', 'rate_limit_exceeded',
   'subscription_sharing_user_not_eligible', 'subscription_sharing_usage_limit_exceeded',
   'subscription_sharing_usage_unavailable', 'subscription_sharing_unsupported_capability',
   'subscription_sharing_route_not_supported', 'subscription_sharing_invalid_user',
@@ -117,9 +125,14 @@ const knownErrorCodes = new Set([
   'chatpass_v2_invalid_authorization_context',
 ]);
 
-function errorCode(body) {
+function knownCode(body) {
   const code = body?.error?.code ?? body?.error ?? body?.code;
-  return knownErrorCodes.has(code) ? ' (' + code + ')' : '';
+  return knownErrorCodes.has(code) ? code : undefined;
+}
+
+function errorCode(body) {
+  const code = knownCode(body);
+  return code ? ' (' + code + ')' : '';
 }
 
 function responseMetadata(response) {
@@ -131,14 +144,17 @@ function responseMetadata(response) {
 }
 
 async function request(url, stage, options = {}, fetcher = fetch) {
+  const timeout = stage === 'Responses' ? 120_000 : ['OpenAI discovery', 'OAuth revocation'].includes(stage) ? 5000 : 20_000;
   const response = await fetcher(url, {
     ...options,
     redirect: 'error',
-    signal: AbortSignal.timeout(stage === 'Responses' ? 120_000 : 20_000),
+    signal: AbortSignal.timeout(timeout),
   }).catch(() => fail(stage + ' could not reach OpenAI or timed out.'));
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    fail(stage + ' returned an error' + errorCode(body) + responseMetadata(response) + '.');
+    fail(stage + ' returned an error' + errorCode(body) + responseMetadata(response) + '.', {
+      code: knownCode(body), status: response.status,
+    });
   }
   return response;
 }
@@ -171,7 +187,62 @@ export async function exchangeAuthorization(params, attempt, fetcher = fetch) {
   return {
     registration: { clientId, subject },
     accessToken: planGranted(tokens.scope) ? tokens.access_token : undefined,
+    ...(planGranted(tokens.scope) && validRenewableTokens(tokens) ? { credentials: {
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token,
+      idToken: tokens.id_token,
+      scopes: tokens.scope,
+      expiresAt: Date.now() + tokens.expires_in * 1000,
+    } } : {}),
   };
+}
+
+function validRenewableTokens(tokens) {
+  return typeof tokens?.access_token === 'string' && /^[A-Za-z0-9_.~+\/-]+=*$/.test(tokens.access_token)
+    && tokens.token_type?.toLowerCase?.() === 'bearer'
+    && typeof tokens.refresh_token === 'string' && tokens.refresh_token.length > 0
+    && Number.isFinite(tokens.expires_in) && tokens.expires_in > 0;
+}
+
+export async function refreshAuthorization(session, fetcher = fetch) {
+  const response = await request(issuer + '/api/accounts/oauth/token', 'OAuth refresh', {
+    method: 'POST',
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: session.registration.clientId,
+      refresh_token: session.credentials.refreshToken,
+      resource,
+    }),
+  }, fetcher);
+  const tokens = await readJson(response, 'OAuth refresh');
+  if (!validRenewableTokens(tokens)) fail('OpenAI returned an incomplete refresh response.');
+  const scopes = tokens.scope ?? session.credentials.scopes;
+  if (!planGranted(scopes)) fail('OpenAI no longer grants ChatGPT plan access.', { code: 'plan_grant_removed' });
+  return {
+    accessToken: tokens.access_token,
+    refreshToken: tokens.refresh_token,
+    idToken: session.credentials.idToken,
+    scopes,
+    expiresAt: Date.now() + tokens.expires_in * 1000,
+  };
+}
+
+export async function revokeAuthorization(session, fetcher = fetch) {
+  const metadataResponse = await request(issuer + '/.well-known/openid-configuration', 'OpenAI discovery', {}, fetcher);
+  const metadata = await readJson(metadataResponse, 'OpenAI discovery');
+  const endpoint = new URL(metadata?.revocation_endpoint);
+  if (endpoint.origin !== issuer || endpoint.username || endpoint.password || endpoint.hash) {
+    fail('OpenAI returned an unexpected OAuth revocation endpoint.');
+  }
+  const response = await request(endpoint.href, 'OAuth revocation', {
+    method: 'POST',
+    body: new URLSearchParams({
+      token: session.credentials.refreshToken,
+      token_type_hint: 'refresh_token',
+      client_id: session.registration.clientId,
+    }),
+  }, fetcher);
+  if (response.status !== 200) fail('OpenAI did not confirm OAuth revocation.');
 }
 
 function validateResponseSettings(body, reject) {
@@ -195,7 +266,7 @@ function completedText(body, deltas, reject) {
 }
 
 export async function readTranslation(response) {
-  const reject = (message) => fail(message + responseMetadata(response) + '.');
+  const reject = (message, details) => fail(message + responseMetadata(response) + '.', details);
   if (!response.body) reject('Responses returned an empty body');
   const input = Readable.fromWeb(response.body);
   const lines = createInterface({ input, crlfDelay: Infinity });
@@ -234,7 +305,8 @@ export async function readTranslation(response) {
       validateResponseSettings(event, reject);
       if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') text += event.delta;
       if (['response.failed', 'response.incomplete', 'error'].includes(event.type)) {
-        reject('Responses stream ended with ' + event.type + errorCode(event.response ?? event));
+        const body = event.response ?? event;
+        reject('Responses stream ended with ' + event.type + errorCode(body), { code: knownCode(body) });
       }
       if (event.type === 'response.completed') {
         if (event.response?.status != null && event.response.status !== 'completed') {
@@ -245,7 +317,9 @@ export async function readTranslation(response) {
     }
     if (format === 'json') {
       const body = JSON.parse(json.join('\n'));
-      if (body?.error != null || body?.type === 'error') reject('Responses returned an error' + errorCode(body));
+      if (body?.error != null || body?.type === 'error') {
+        reject('Responses returned an error' + errorCode(body), { code: knownCode(body) });
+      }
       validateResponseSettings(body, reject);
       if (body?.status !== 'completed') reject('Responses returned JSON without a completed response');
       return completedText(body, '', reject);
@@ -260,23 +334,33 @@ export async function readTranslation(response) {
   reject(format === 'sse' ? 'Responses stream ended before completion' : 'Responses returned an empty body');
 }
 
-export async function translate(accessToken, fetcher = fetch) {
+export async function translate(accessToken, fetcher = fetch, {
+  instructions,
+  input = [{
+    role: 'user',
+    content: 'Give 4 natural Ukrainian translations for the English noun “trade-off”. Rank the most general first. For each Ukrainian option, include a short Ukrainian usage note and one short English example with a Ukrainian translation. Keep it concise.',
+  }],
+  text,
+} = {}) {
   const headers = { Authorization: 'Bearer ' + accessToken };
   const catalogResponse = await request(resource + '/models', 'ChatGPT model catalog', { headers }, fetcher);
   const catalog = await readJson(catalogResponse, 'ChatGPT model catalog');
   if (!Array.isArray(catalog?.models)) fail('OpenAI returned an unexpected ChatGPT model catalog.');
   const model = catalog.models.find((entry) => entry?.visibility === 'list' && entry.slug === luna);
-  if (!model) fail('GPT-6 Luna (' + luna + ') is unavailable in the selected account’s ChatGPT model catalog.');
+  if (!model) {
+    fail('GPT-6 Luna (' + luna + ') is unavailable in the selected account’s ChatGPT model catalog.', {
+      code: 'model_not_found',
+    });
+  }
   const response = await request(resource + '/responses', 'Responses', {
     method: 'POST',
     headers: { ...headers, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     body: JSON.stringify({
       model: model.slug,
       reasoning: { effort: reasoningEffort },
-      input: [{
-        role: 'user',
-        content: 'Give 4 natural Ukrainian translations for the English noun “trade-off”. Rank the most general first. For each Ukrainian option, include a short Ukrainian usage note and one short English example with a Ukrainian translation. Keep it concise.',
-      }],
+      instructions,
+      input,
+      text,
       store: false,
       stream: true,
     }),
