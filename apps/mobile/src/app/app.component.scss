@@ -206,6 +206,63 @@ h2 { font-size: 24px; font-weight: 800; letter-spacing: -.55px; }
   font-size: 16px;
   font-weight: 500;
 }
+.translation-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: 8px;
+}
+.translate-button {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  border: 0;
+  border-radius: 12px;
+  background: #111;
+  color: #fff;
+  font-size: 23px;
+}
+.translate-button:disabled { background: #eee; color: #595959; }
+.translation-spinner {
+  width: 19px;
+  height: 19px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: translation-spin 800ms linear infinite;
+}
+@keyframes translation-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .translation-spinner { animation: none; }
+}
+.translation-status, .translation-error {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.4;
+}
+.translation-status:not(:empty), .translation-error { margin-top: 12px; }
+.translation-options {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.translation-options button {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 13px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface);
+  color: #111;
+  font-size: 15px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.translation-link { padding-inline: 0; text-decoration: underline; }
+
 input::placeholder { color: #666; opacity: 1; }
 .editor-actions { display: grid; gap: 13px; margin-top: auto; padding-top: 27px; padding-bottom: 61px; }
 .duplicate { margin-top: 20px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; }
@@ -225,6 +282,7 @@ dialog {
 dialog::backdrop { background: #0006; }
 dialog p { margin-top: 12px; font-size: 14px; color: var(--muted); }
 .dialog-actions { display: flex; gap: 10px; margin-top: 23px; }
+.sign-in-actions { flex-direction: column; }
 
 .loading { padding-top: 20px; font-size: 14px; color: var(--muted); }
 .storage-error {

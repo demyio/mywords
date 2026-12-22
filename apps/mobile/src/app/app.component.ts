@@ -6,11 +6,13 @@ import {
   dictionaryWords, deleteWord, emptyStudy, grade, reviewAgain, saveWord, startDuePractice,
   type SaveResult, type StudyState, type Word, type WordDraft,
 } from '@mywords/core';
-import { journal, journalOutline, checkmark, close, add, searchOutline } from 'ionicons/icons';
+import { journal, journalOutline, checkmark, close, add, searchOutline, languageOutline } from 'ionicons/icons';
+import { chatGPT, chatGPTErrorCode, nativeChatGPT } from './chatgpt';
 import { StudyStore } from './study-store';
 
 type Tab = 'practice' | 'dictionary';
 type Editor = { word?: Word; returnTab: Tab };
+type TranslationPhase = 'checking' | 'signing-in' | 'translating';
 
 function sameWord(expected: Word, actual?: Word): boolean {
   return expected.english === actual?.english && expected.ukrainian === actual.ukrainian;
@@ -29,9 +31,20 @@ export class AppComponent {
   private retryAction?: () => void;
   private toastTimer?: ReturnType<typeof setTimeout>;
   private readonly deleteDialog = viewChild<ElementRef<HTMLDialogElement>>('deleteDialog');
+  private readonly signInDialog = viewChild<ElementRef<HTMLDialogElement>>('signInDialog');
+  private readonly ukrainianInput = viewChild<ElementRef<HTMLInputElement>>('ukrainianInput');
+  private translationTask?: AbortController;
+  private connectionCheck?: AbortController;
   private readonly screen = viewChild<ElementRef<HTMLElement>>('screen');
 
-  readonly icons = { journal, journalOutline, checkmark, close, add, searchOutline };
+  readonly icons = { journal, journalOutline, checkmark, close, add, searchOutline, languageOutline };
+  readonly nativeChatGPT = nativeChatGPT;
+  readonly chatGPTConnected = signal(false);
+  readonly disconnecting = signal(false);
+  readonly translationPhase = signal<TranslationPhase | null>(null);
+  readonly translationOptions = signal<string[]>([]);
+  readonly translationError = signal('');
+
   readonly tab = signal<Tab>('practice');
   readonly editor = signal<Editor | null>(null);
   readonly draft = signal<WordDraft>({ english: '', ukrainian: '' });
@@ -56,6 +69,9 @@ export class AppComponent {
   readonly canSave = computed(() =>
     !!this.draft().english.trim() && !!this.draft().ukrainian.trim() && !this.busy());
 
+  readonly canTranslate = computed(() => !!this.draft().english.trim() &&
+    !this.busy() && !this.translationPhase() && !this.disconnecting());
+
   constructor() {
     const refresh = () => {
       if (this.loaded() && this.tab() === 'practice' && !this.editor() &&
@@ -67,6 +83,8 @@ export class AppComponent {
       clearInterval(refreshTimer);
       clearTimeout(this.toastTimer);
       window.removeEventListener('focus', refresh);
+      this.clearTranslation();
+      this.connectionCheck?.abort();
     });
     this.refresh();
   }
@@ -109,17 +127,21 @@ export class AppComponent {
 
   openEditor(word?: Word): void {
     if (!this.loaded() || this.busy()) return;
+    this.clearTranslation();
     this.editor.set({ word, returnTab: this.editor()?.returnTab ?? this.tab() });
     this.draft.set({ english: word?.english ?? '', ukrainian: word?.ukrainian ?? '' });
     this.duplicate.set(null);
     this.error.set('');
     this.retryAction = undefined;
     this.scrollToTop();
+    this.checkConnection();
   }
 
   cancelEditor(): void {
     const editor = this.editor();
     if (!editor || this.busy()) return;
+    this.clearTranslation();
+    this.connectionCheck?.abort();
     this.editor.set(null);
     this.duplicate.set(null);
     this.error.set('');
@@ -128,10 +150,160 @@ export class AppComponent {
   }
 
   setDraft(field: keyof WordDraft, event: Event): void {
-    this.draft.update(draft => ({ ...draft, [field]: (event.target as HTMLInputElement).value }));
+    this.updateDraft(field, (event.target as HTMLInputElement).value);
+  }
+
+  private updateDraft(field: keyof WordDraft, value: string): void {
+    this.clearTranslation();
+    this.draft.update(draft => ({ ...draft, [field]: value }));
     this.duplicate.set(null);
     this.error.set('');
     this.retryAction = undefined;
+  }
+
+  suggestTranslations(): void {
+    if (!this.canTranslate()) return;
+    void this.runTranslation('checking', async (english, signal) => {
+      const { connected } = await chatGPT.status(signal);
+      if (signal.aborted) return;
+      this.chatGPTConnected.set(connected);
+      if (connected) {
+        await this.loadTranslations(english, signal);
+      } else {
+        this.signInDialog()?.nativeElement.showModal();
+      }
+    });
+  }
+
+  continueWithChatGPT(): void {
+    this.closeSignIn();
+    if (!this.canTranslate()) return;
+    void this.runTranslation('signing-in', async (english, signal) => {
+      await chatGPT.signIn(signal);
+      if (signal.aborted) return;
+      this.chatGPTConnected.set(true);
+      await this.loadTranslations(english, signal);
+    });
+  }
+
+  closeSignIn(): void {
+    this.signInDialog()?.nativeElement.close();
+  }
+
+  clearTranslation(): void {
+    this.translationTask?.abort();
+    this.translationTask = undefined;
+    this.translationPhase.set(null);
+    this.translationOptions.set([]);
+    this.translationError.set('');
+    this.closeSignIn();
+  }
+
+  selectTranslation(option: string): void {
+    this.updateDraft('ukrainian', option);
+    this.ukrainianInput()?.nativeElement.focus();
+  }
+
+  async disconnectChatGPT(): Promise<void> {
+    if (this.disconnecting()) return;
+    this.connectionCheck?.abort();
+    this.clearTranslation();
+    this.disconnecting.set(true);
+    try {
+      await chatGPT.disconnect();
+      this.chatGPTConnected.set(false);
+    } catch (error) {
+      if (chatGPTErrorCode(error) === 'REVOCATION_UNCONFIRMED') {
+        this.chatGPTConnected.set(false);
+        this.translationError.set('Disconnected from MyWords. ChatGPT could not confirm that access was revoked.');
+      } else {
+        this.translationError.set('Couldn’t confirm that ChatGPT disconnected. Try again.');
+        const connection = await chatGPT.status().catch(() => undefined);
+        if (connection) this.chatGPTConnected.set(connection.connected);
+      }
+    } finally {
+      this.disconnecting.set(false);
+    }
+  }
+
+  private checkConnection(): void {
+    this.connectionCheck?.abort();
+    if (this.disconnecting()) return;
+    const check = new AbortController();
+    this.connectionCheck = check;
+    void chatGPT.status(check.signal).then(({ connected }) => {
+      if (!check.signal.aborted) this.chatGPTConnected.set(connected);
+    }).catch(() => {
+      // Reading and saving words works even when ChatGPT cannot be reached.
+    });
+  }
+
+  private async loadTranslations(english: string, signal: AbortSignal): Promise<void> {
+    this.translationPhase.set('translating');
+    const { options } = await chatGPT.translate(english, signal);
+    if (signal.aborted) return;
+    const choices = [...new Set(options.map(option => option.trim()).filter(Boolean))].slice(0, 5);
+    if (choices.length === 0) {
+      this.translationError.set('ChatGPT returned no translations. Try again or enter your own.');
+    }
+    this.translationOptions.set(choices);
+  }
+
+  private async runTranslation(phase: TranslationPhase,
+    action: (english: string, signal: AbortSignal) => Promise<void>): Promise<void> {
+    this.connectionCheck?.abort();
+    this.clearTranslation();
+    const task = new AbortController();
+    this.translationTask = task;
+    this.translationPhase.set(phase);
+    try {
+      await action(this.draft().english.trim(), task.signal);
+    } catch (error) {
+      if (task.signal.aborted) return;
+      const code = chatGPTErrorCode(error);
+      if (code === 'SIGN_IN_REQUIRED') {
+        this.chatGPTConnected.set(false);
+        this.signInDialog()?.nativeElement.showModal();
+      } else {
+        this.handleTranslationError(code);
+      }
+    } finally {
+      if (!task.signal.aborted) {
+        this.translationPhase.set(null);
+        this.translationTask = undefined;
+      }
+    }
+  }
+
+  private handleTranslationError(code?: string): void {
+    switch (code) {
+      case 'SIGN_IN_CANCELLED':
+      case 'SIGN_IN_CANCELED':
+        this.translationError.set('ChatGPT sign-in was canceled.');
+        break;
+      case 'POPUP_BLOCKED':
+        this.translationError.set('Allow pop-ups for MyWords, then try signing in again.');
+        break;
+      case 'SIGN_IN_TIMED_OUT':
+        this.translationError.set('ChatGPT sign-in timed out. Try again.');
+        break;
+      case 'SIGN_IN_FAILED':
+        this.translationError.set('Couldn’t sign in to ChatGPT. Try again.');
+        break;
+      case 'USAGE_LIMIT':
+        this.translationError.set('You’ve reached a ChatGPT usage limit. Try again later.');
+        break;
+      case 'MODEL_UNAVAILABLE':
+        this.translationError.set('Luna Medium isn’t available for this account. Check your ChatGPT Plus or Pro access.');
+        break;
+      case 'INVALID_INPUT':
+        this.translationError.set('ChatGPT couldn’t translate that input. Try a shorter word or phrase.');
+        break;
+      default:
+        this.translationError.set(navigator.onLine
+          ? 'ChatGPT translation is unavailable. Try again or enter your own.'
+          : 'Connect to the internet to use ChatGPT, or enter your own translation.');
+    }
   }
 
   save(): void {
@@ -202,6 +374,8 @@ export class AppComponent {
   }
 
   private finishEditor(message: string): void {
+    this.clearTranslation();
+    this.connectionCheck?.abort();
     this.editor.set(null);
     this.query.set('');
     this.selectTab('dictionary');
