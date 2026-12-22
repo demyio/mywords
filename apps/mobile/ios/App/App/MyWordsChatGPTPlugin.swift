@@ -26,9 +26,9 @@ final class MyWordsChatGPTPlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewContr
     @objc func status(_ call: CAPPluginCall) {
         Task { @MainActor in
             do {
-                let credentials = try ChatGPTKeychain.read()?.credentials
-                let usable = credentials.map { $0.expiresAt > Date() || $0.refreshToken != nil } ?? false
-                call.resolve(["connected": !disconnecting && usable])
+                let connection = try ChatGPTKeychain.read()
+                let usable = connection?.credentials.map { $0.expiresAt > Date() || $0.refreshToken != nil } ?? false
+                call.resolve(["connected": !disconnecting && usable, "hasRegistration": connection != nil])
             } catch {
                 reject(call, error)
             }
@@ -76,8 +76,8 @@ final class MyWordsChatGPTPlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewContr
 
     @objc func translate(_ call: CAPPluginCall) {
         Task { @MainActor in
-            let english = call.getString("english")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !english.isEmpty, english.utf8.count <= 2_000 else { return reject(call, ChatGPTError.invalidInput) }
+            guard let raw = call.getString("english"), let english = ChatGPTSubscription.validatedEnglish(raw)
+            else { return reject(call, ChatGPTError.invalidInput) }
             guard !disconnecting, signInCall == nil else { return reject(call, ChatGPTError.busy) }
             let sessionGeneration = generation
             do {
