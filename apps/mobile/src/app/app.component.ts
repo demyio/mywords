@@ -44,6 +44,7 @@ export class AppComponent {
   readonly translationPhase = signal<TranslationPhase | null>(null);
   readonly translationOptions = signal<string[]>([]);
   readonly translationError = signal('');
+  readonly usageLimitReached = signal(false);
 
   readonly tab = signal<Tab>('practice');
   readonly editor = signal<Editor | null>(null);
@@ -196,6 +197,7 @@ export class AppComponent {
     this.translationPhase.set(null);
     this.translationOptions.set([]);
     this.translationError.set('');
+    this.usageLimitReached.set(false);
     this.closeSignIn();
   }
 
@@ -291,6 +293,7 @@ export class AppComponent {
         this.translationError.set('Couldn’t sign in to ChatGPT. Try again.');
         break;
       case 'USAGE_LIMIT':
+        this.usageLimitReached.set(true);
         this.translationError.set('You’ve reached a ChatGPT usage limit. Try again later.');
         break;
       case 'MODEL_UNAVAILABLE':

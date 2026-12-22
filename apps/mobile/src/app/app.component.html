@@ -43,7 +43,12 @@
               <button type="button" class="text-button translation-link" (click)="clearTranslation()">Cancel sign-in</button>
             }
             @if (translationError(); as message) {
-              <p class="translation-error" role="alert">{{ message }}</p>
+              <p class="translation-error" role="alert">
+                {{ message }}
+                @if (usageLimitReached()) {
+                  <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">View ChatGPT usage</a>
+                }
+              </p>
             }
             @if (translationOptions().length) {
               <ul class="translation-options" aria-label="Suggested Ukrainian translations">

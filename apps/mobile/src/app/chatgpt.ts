@@ -21,12 +21,13 @@ class ChatGPTError extends Error {
 const native = registerPlugin<ChatGPTPlugin>('MyWordsChatGPT');
 export const nativeChatGPT = Capacitor.isNativePlatform();
 
-async function request<T>(path: string, signal?: AbortSignal, body?: object): Promise<T> {
+async function request<T>(path: string, signal?: AbortSignal, body?: object, keepalive = false): Promise<T> {
   const response = await fetch('/api/chatgpt/' + path, {
     method: body ? 'POST' : 'GET',
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
     cache: 'no-store',
+    keepalive,
     signal,
   });
   if (response.status === 204) return undefined as T;
@@ -57,27 +58,59 @@ async function signIn(signal: AbortSignal): Promise<void> {
   const popup = window.open('about:blank', '_blank', 'popup,width=520,height=680');
   if (!popup) throw new ChatGPTError('POPUP_BLOCKED');
 
-  const close = () => popup.close();
-  signal.addEventListener('abort', close, { once: true });
+  const poll = new AbortController();
+  let attemptId: string | undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+
+  const cancelAttempt = () => {
+    if (!attemptId) return;
+    const body = { attemptId };
+    attemptId = undefined;
+    void request('cancel-sign-in', undefined, body, true).catch(() => {
+      // The broker also expires attempts if the app can no longer reach it.
+    });
+  };
+  const stop = () => {
+    poll.abort();
+    popup.close();
+    cancelAttempt();
+  };
+
+  signal.addEventListener('abort', stop, { once: true });
+  window.addEventListener('pagehide', stop, { once: true });
   try {
     popup.opener = null;
-    const { url } = await request<{ url: string }>('sign-in', signal, {});
-    if (signal.aborted) return;
-    popup.location.replace(signInUrl(url).href);
+    // Keep the initial request alive so a cancellation can use the returned attempt ID.
+    const attempt = await request<{ url: string; attemptId: string }>('sign-in', undefined, {});
+    attemptId = attempt.attemptId;
+    if (poll.signal.aborted) throw new ChatGPTError('SIGN_IN_CANCELLED');
+    popup.location.replace(signInUrl(attempt.url).href);
 
-    const expires = Date.now() + 300_000;
-    while (!signal.aborted && Date.now() < expires) {
+    timeout = setTimeout(() => {
+      timedOut = true;
+      stop();
+    }, 300_000);
+    while (!poll.signal.aborted) {
       // Cross-origin isolation can make an active sign-in window report itself closed.
-      const connection = await status(signal);
-      if (connection.connected) return;
+      const connection = await status(poll.signal);
+      if (poll.signal.aborted) break;
+      if (connection.connected) {
+        attemptId = undefined;
+        return;
+      }
       if (connection.signInError) throw new ChatGPTError(connection.signInError);
       await new Promise(resolve => setTimeout(resolve, 750));
     }
-    if (!signal.aborted) throw new ChatGPTError('SIGN_IN_TIMED_OUT');
+  } catch (error) {
+    if (!poll.signal.aborted) throw error;
   } finally {
-    signal.removeEventListener('abort', close);
-    close();
+    clearTimeout(timeout);
+    signal.removeEventListener('abort', stop);
+    window.removeEventListener('pagehide', stop);
+    stop();
   }
+  throw new ChatGPTError(timedOut ? 'SIGN_IN_TIMED_OUT' : 'SIGN_IN_CANCELLED');
 }
 
 export const chatGPT = {

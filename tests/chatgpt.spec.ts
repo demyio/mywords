@@ -12,11 +12,16 @@ async function openAdd(page: Page) {
 test('asks before signing in, suggests choices, and lets them be edited before saving', async ({ page, context }) => {
   let connected = false;
   let signInRequests = 0;
+  let cancelRequests = 0;
   const requested: string[] = [];
   await page.route('**/api/chatgpt/status', route => route.fulfill({ json: { connected } }));
   await page.route('**/api/chatgpt/sign-in', route => {
     signInRequests += 1;
-    return route.fulfill({ json: { url: '/mock-chatgpt-sign-in' } });
+    return route.fulfill({ json: { url: '/mock-chatgpt-sign-in', attemptId: 'connected-attempt' } });
+  });
+  await page.route('**/api/chatgpt/cancel-sign-in', route => {
+    cancelRequests += 1;
+    return route.fulfill({ json: {} });
   });
   await context.route('**/mock-chatgpt-sign-in', route => {
     connected = true;
@@ -51,6 +56,7 @@ test('asks before signing in, suggests choices, and lets them be edited before s
   await dialog.getByRole('button', { name: 'Continue with ChatGPT' }).click();
   await expect(page.getByRole('list', { name: 'Suggested Ukrainian translations' }).getByRole('button')).toHaveCount(2);
   expect(signInRequests).toBe(1);
+  expect(cancelRequests).toBe(0);
   expect(requested).toEqual(['to run']);
   await expect(ukrainian(page)).toHaveValue('');
   await page.getByRole('button', { name: 'керувати' }).click();
@@ -122,7 +128,9 @@ test('keeps manual save available when the model is unavailable or the device is
 
 test('can cancel an unfinished browser sign-in and keep the draft', async ({ page, context }) => {
   await page.route('**/api/chatgpt/status', route => route.fulfill({ json: { connected: false } }));
-  await page.route('**/api/chatgpt/sign-in', route => route.fulfill({ json: { url: '/mock-chatgpt-sign-in' } }));
+  await page.route('**/api/chatgpt/sign-in', route =>
+    route.fulfill({ json: { url: '/mock-chatgpt-sign-in', attemptId: 'active-attempt' } }));
+  await page.route('**/api/chatgpt/cancel-sign-in', route => route.fulfill({ json: {} }));
   await context.route('**/mock-chatgpt-sign-in', route =>
     route.fulfill({ contentType: 'text/html', body: '<title>Waiting for sign-in</title>' }));
 
@@ -133,8 +141,69 @@ test('can cancel an unfinished browser sign-in and keep the draft', async ({ pag
   await page.getByRole('button', { name: 'Continue with ChatGPT' }).click();
   const popup = await popupOpened;
   const closed = popup.waitForEvent('close');
+  const canceled = page.waitForRequest('**/api/chatgpt/cancel-sign-in');
   await page.getByRole('button', { name: 'Cancel sign-in' }).click();
   await closed;
+  expect((await canceled).postDataJSON()).toEqual({ attemptId: 'active-attempt' });
   await expect(translate(page)).toBeEnabled();
   await expect(english(page)).toHaveValue('draft');
+});
+
+
+test('cancels the broker attempt if sign-in is canceled before the popup URL arrives', async ({ page }) => {
+  let releaseSignIn = () => {};
+  const signInPending = new Promise<void>(resolve => { releaseSignIn = resolve; });
+  await page.route('**/api/chatgpt/status', route => route.fulfill({ json: { connected: false } }));
+  await page.route('**/api/chatgpt/sign-in', async route => {
+    await signInPending;
+    await route.fulfill({ json: { url: '/mock-chatgpt-sign-in', attemptId: 'delayed-attempt' } });
+  });
+  await page.route('**/api/chatgpt/cancel-sign-in', route => route.fulfill({ json: {} }));
+
+  await openAdd(page);
+  await english(page).fill('draft');
+  await translate(page).click();
+  const started = page.waitForRequest('**/api/chatgpt/sign-in');
+  await page.getByRole('button', { name: 'Continue with ChatGPT' }).click();
+  await started;
+  await page.getByRole('button', { name: 'Cancel sign-in' }).click();
+  const canceled = page.waitForRequest('**/api/chatgpt/cancel-sign-in');
+  releaseSignIn();
+  expect((await canceled).postDataJSON()).toEqual({ attemptId: 'delayed-attempt' });
+  await expect(translate(page)).toBeEnabled();
+});
+
+test('cancels an expired browser sign-in', async ({ page, context }) => {
+  await page.clock.install();
+  await page.route('**/api/chatgpt/status', route => route.fulfill({ json: { connected: false } }));
+  await page.route('**/api/chatgpt/sign-in', route =>
+    route.fulfill({ json: { url: '/mock-chatgpt-sign-in', attemptId: 'expired-attempt' } }));
+  await page.route('**/api/chatgpt/cancel-sign-in', route => route.fulfill({ json: {} }));
+  await context.route('**/mock-chatgpt-sign-in', route =>
+    route.fulfill({ contentType: 'text/html', body: '<title>Waiting for sign-in</title>' }));
+
+  await openAdd(page);
+  await english(page).fill('draft');
+  await translate(page).click();
+  const popupOpened = page.waitForEvent('popup');
+  await page.getByRole('button', { name: 'Continue with ChatGPT' }).click();
+  const popup = await popupOpened;
+  await expect(popup).toHaveTitle('Waiting for sign-in');
+  const canceled = page.waitForRequest('**/api/chatgpt/cancel-sign-in');
+  await page.clock.fastForward(300_001);
+  expect((await canceled).postDataJSON()).toEqual({ attemptId: 'expired-attempt' });
+  await expect(page.getByRole('alert')).toContainText('ChatGPT sign-in timed out');
+});
+
+test('links to ChatGPT usage when the account reaches its limit', async ({ page }) => {
+  await page.route('**/api/chatgpt/status', route => route.fulfill({ json: { connected: true } }));
+  await page.route('**/api/chatgpt/translate', route =>
+    route.fulfill({ status: 429, json: { code: 'USAGE_LIMIT' } }));
+
+  await openAdd(page);
+  await english(page).fill('house');
+  await translate(page).click();
+  await expect(page.getByRole('alert')).toContainText('You’ve reached a ChatGPT usage limit');
+  await expect(page.getByRole('link', { name: 'View ChatGPT usage' }))
+    .toHaveAttribute('href', 'https://chatgpt.com/settings/usage');
 });
