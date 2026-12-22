@@ -1,0 +1,222 @@
+import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto';
+import { createInterface } from 'node:readline';
+
+const issuer = 'https://auth.openai.com';
+const resource = 'https://api.openai.com/v1';
+const dynamicClient = 'dynamic_agent_client';
+const requiredScopes = ['openid', 'resource.invoke', 'chatgpt.tokens.use.direct'];
+const requestedScopes = ['openid', 'profile', 'email', 'offline_access', ...requiredScopes.slice(1)];
+export const luna = 'gpt-6-luna';
+export const secret = () => randomBytes(32).toString('base64url');
+
+export class Diagnostic extends Error {}
+const fail = (message) => { throw new Diagnostic(message); };
+
+export function beginAuthorization(redirectUri, hostId, registration) {
+  const verifier = secret();
+  const state = secret();
+  const nonce = secret();
+  const url = new URL('/api/accounts/authorize', issuer);
+  url.search = new URLSearchParams({
+    client_id: registration?.clientId ?? dynamicClient,
+    ext_agent_host_id: hostId,
+    response_type: 'code',
+    redirect_uri: redirectUri,
+    scope: requestedScopes.join(' '),
+    resource,
+    state,
+    nonce,
+    code_challenge_method: 'S256',
+    code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+  });
+  if (!registration) url.searchParams.set('agent_name_hint', 'MyWords');
+  return { verifier, state, nonce, redirectUri, registration, url };
+}
+
+export function stateMatches(params, state) {
+  const values = params.getAll('state');
+  if (values.length !== 1) return false;
+  const provided = Buffer.from(values[0]);
+  const expected = Buffer.from(state);
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
+}
+
+function callbackGrant(params, registration) {
+  for (const key of ['code', 'iss', 'error', 'client_id']) {
+    if (params.getAll(key).length > 1) fail('OpenAI returned an ambiguous authorization response.');
+  }
+  if (params.has('iss') && params.get('iss') !== issuer) fail('Unexpected authorization issuer.');
+  if (params.has('error')) {
+    fail(params.get('error') === 'access_denied'
+      ? 'ChatGPT plan consent was declined or access was denied.'
+      : 'OpenAI returned an authorization error.');
+  }
+  const issued = params.get('client_id');
+  const clientId = registration?.clientId ?? issued;
+  const code = params.get('code');
+  if (!validClientId(clientId) || (issued !== null && issued !== clientId) || !code) {
+    fail('OpenAI did not return a valid code and issued client ID for this attempt.');
+  }
+  return { clientId, code };
+}
+
+export function validClientId(clientId) {
+  return typeof clientId === 'string' && /^[A-Za-z0-9_-]{1,250}$/.test(clientId) && clientId !== dynamicClient;
+}
+
+function checkTokenResponse(tokens) {
+  if (!tokens || typeof tokens.access_token !== 'string' || !/^[A-Za-z0-9_.~+\/-]+=*$/.test(tokens.access_token)
+    || tokens.token_type?.toLowerCase?.() !== 'bearer' || typeof tokens.id_token !== 'string') {
+    fail('OpenAI returned an incomplete OAuth token response.');
+  }
+}
+
+export function planGranted(scopes) {
+  const granted = new Set(typeof scopes === 'string' ? scopes.split(/\s+/) : []);
+  return requiredScopes.every((scope) => granted.has(scope));
+}
+
+export function verifyIdentity(token, keys, { clientId, nonce, now = Date.now() / 1000 }) {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3 || parts.some((part) => !/^[A-Za-z0-9_-]+$/.test(part))) throw new Error();
+    const [encodedHeader, encodedClaims, signature] = parts;
+    const header = JSON.parse(Buffer.from(encodedHeader, 'base64url'));
+    if (header.alg !== 'RS256' || typeof header.kid !== 'string' || Object.hasOwn(header, 'crit')) throw new Error();
+    const matches = keys.filter((key) => key.kid === header.kid && key.kty === 'RSA'
+      && (key.alg === undefined || key.alg === 'RS256') && (key.use === undefined || key.use === 'sig'));
+    if (matches.length !== 1) throw new Error();
+    const key = createPublicKey({ key: matches[0], format: 'jwk' });
+    if (!verify('RSA-SHA256', Buffer.from(encodedHeader + '.' + encodedClaims), key, Buffer.from(signature, 'base64url'))) {
+      throw new Error();
+    }
+    const claims = JSON.parse(Buffer.from(encodedClaims, 'base64url'));
+    const audience = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+    if (claims.iss !== issuer || audience.length !== 1 || audience[0] !== clientId
+      || (claims.azp !== undefined && claims.azp !== clientId)
+      || !Number.isFinite(claims.exp) || claims.exp <= now
+      || !Number.isFinite(claims.iat) || claims.iat > now + 60
+      || (claims.nbf !== undefined && (!Number.isFinite(claims.nbf) || claims.nbf > now))
+      || claims.nonce !== nonce || typeof claims.sub !== 'string' || !claims.sub.trim()) {
+      throw new Error();
+    }
+    return claims.sub;
+  } catch {
+    fail('OpenAI ID token failed signature or identity validation.');
+  }
+}
+
+async function request(url, stage, options = {}, fetcher = fetch) {
+  const response = await fetcher(url, {
+    ...options,
+    redirect: 'error',
+    signal: AbortSignal.timeout(stage === 'Responses' ? 120_000 : 20_000),
+  }).catch(() => fail(stage + ' could not reach OpenAI or timed out.'));
+  if (!response.ok) {
+    const requestId = response.headers.get('x-request-id');
+    const body = await response.json().catch(() => null);
+    const code = body?.error?.code ?? body?.error;
+    const knownCodes = new Set([
+      'invalid_grant', 'invalid_client', 'model_not_found', 'subscription_sharing_user_not_eligible',
+      'subscription_sharing_usage_limit_exceeded', 'subscription_sharing_usage_unavailable',
+      'subscription_sharing_unsupported_capability', 'subscription_sharing_route_not_supported',
+      'subscription_sharing_invalid_user', 'subscription_sharing_user_unavailable',
+      'chatpass_v2_scope_not_authorized', 'chatpass_v2_invalid_authorization_context',
+    ]);
+    const id = typeof requestId === 'string' && /^req_[a-zA-Z0-9]{1,120}$/.test(requestId) ? ', ' + requestId : '';
+    const details = knownCodes.has(code) ? ', ' + code : '';
+    fail(stage + ' returned HTTP ' + response.status + details + id + '.');
+  }
+  return response;
+}
+
+async function readJson(response, stage) {
+  return response.json().catch(() => fail(stage + ' returned invalid JSON.'));
+}
+
+export async function exchangeAuthorization(params, attempt, fetcher = fetch) {
+  const { clientId, code } = callbackGrant(params, attempt.registration);
+  const response = await request(issuer + '/api/accounts/oauth/token', 'OAuth token exchange', {
+    method: 'POST',
+    body: new URLSearchParams({
+      grant_type: 'authorization_code',
+      client_id: clientId,
+      code,
+      code_verifier: attempt.verifier,
+      redirect_uri: attempt.redirectUri,
+      resource,
+    }),
+  }, fetcher);
+  const tokens = await readJson(response, 'OAuth token exchange');
+  checkTokenResponse(tokens);
+  const keysResponse = await request(issuer + '/.well-known/jwks.json', 'OpenAI identity keys', {}, fetcher);
+  const { keys } = await readJson(keysResponse, 'OpenAI identity keys');
+  const subject = verifyIdentity(tokens.id_token, keys, { clientId, nonce: attempt.nonce });
+  if (attempt.registration && subject !== attempt.registration.subject) {
+    fail('The signed-in ChatGPT account differs from the selected registration.');
+  }
+  return {
+    registration: { clientId, subject },
+    accessToken: planGranted(tokens.scope) ? tokens.access_token : undefined,
+  };
+}
+
+export async function readTranslation(response) {
+  if (!response.body || !response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) {
+    fail('Responses did not return an event stream.');
+  }
+  const { Readable } = await import('node:stream');
+  const input = Readable.fromWeb(response.body);
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  const data = [];
+  let text = '';
+  try {
+    for await (const line of lines) {
+      if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+      if (line !== '' || data.length === 0) continue;
+      const raw = data.join('\n');
+      data.length = 0;
+      if (raw === '[DONE]') break;
+      const event = JSON.parse(raw);
+      if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') text += event.delta;
+      if (['response.failed', 'response.incomplete', 'error'].includes(event.type)) {
+        fail('Responses stream ended with ' + event.type + '.');
+      }
+      if (event.type === 'response.completed') {
+        if (!text.trim()) fail('Responses completed without a translation.');
+        return text.trim();
+      }
+    }
+  } catch (error) {
+    if (error instanceof Diagnostic) throw error;
+    fail('The Responses stream could not be read.');
+  } finally {
+    lines.close();
+    input.destroy();
+  }
+  fail('Responses stream ended before completion.');
+}
+
+export async function translate(accessToken, fetcher = fetch) {
+  const headers = { Authorization: 'Bearer ' + accessToken };
+  const catalogResponse = await request(resource + '/models', 'ChatGPT model catalog', { headers }, fetcher);
+  const catalog = await readJson(catalogResponse, 'ChatGPT model catalog');
+  if (!Array.isArray(catalog?.models)) fail('OpenAI returned an unexpected ChatGPT model catalog.');
+  const model = catalog.models.find((entry) => entry?.visibility === 'list' && entry.slug === luna);
+  if (!model) fail('GPT-6 Luna (' + luna + ') is unavailable in the selected account’s ChatGPT model catalog.');
+  const response = await request(resource + '/responses', 'Responses', {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify({
+      model: model.slug,
+      reasoning: { effort: 'medium' },
+      input: [{
+        role: 'user',
+        content: 'Give 4 natural Ukrainian translations for the English noun “trade-off”. Rank the most general first. For each Ukrainian option, include a short Ukrainian usage note and one short English example with a Ukrainian translation. Keep it concise.',
+      }],
+      store: false,
+      stream: true,
+    }),
+  }, fetcher);
+  return readTranslation(response);
+}
