@@ -1,7 +1,8 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 
-interface Connection {
+export interface Connection {
   connected: boolean;
+  hasRegistration?: boolean;
   signInError?: string;
 }
 

@@ -7,7 +7,7 @@ import {
   type SaveResult, type StudyState, type Word, type WordDraft,
 } from '@mywords/core';
 import { journal, journalOutline, checkmark, close, add, searchOutline, languageOutline } from 'ionicons/icons';
-import { chatGPT, chatGPTErrorCode, nativeChatGPT } from './chatgpt';
+import { chatGPT, chatGPTErrorCode, nativeChatGPT, type Connection } from './chatgpt';
 import { StudyStore } from './study-store';
 
 type Tab = 'practice' | 'dictionary';
@@ -39,7 +39,10 @@ export class AppComponent {
 
   readonly icons = { journal, journalOutline, checkmark, close, add, searchOutline, languageOutline };
   readonly nativeChatGPT = nativeChatGPT;
-  readonly chatGPTConnected = signal(false);
+  private readonly chatGPTConnection = signal<Connection>({ connected: false });
+  readonly chatGPTConnected = computed(() => this.chatGPTConnection().connected);
+  readonly canForgetChatGPT = computed(() =>
+    !this.chatGPTConnected() && !!this.chatGPTConnection().hasRegistration);
   readonly disconnecting = signal(false);
   readonly translationPhase = signal<TranslationPhase | null>(null);
   readonly translationOptions = signal<string[]>([]);
@@ -165,10 +168,10 @@ export class AppComponent {
   suggestTranslations(): void {
     if (!this.canTranslate()) return;
     void this.runTranslation('checking', async (english, signal) => {
-      const { connected } = await chatGPT.status(signal);
+      const connection = await chatGPT.status(signal);
       if (signal.aborted) return;
-      this.chatGPTConnected.set(connected);
-      if (connected) {
+      this.chatGPTConnection.set(connection);
+      if (connection.connected) {
         await this.loadTranslations(english, signal);
       } else {
         this.signInDialog()?.nativeElement.showModal();
@@ -182,7 +185,7 @@ export class AppComponent {
     void this.runTranslation('signing-in', async (english, signal) => {
       await chatGPT.signIn(signal);
       if (signal.aborted) return;
-      this.chatGPTConnected.set(true);
+      this.chatGPTConnection.set({ connected: true });
       await this.loadTranslations(english, signal);
     });
   }
@@ -211,20 +214,22 @@ export class AppComponent {
     this.connectionCheck?.abort();
     this.clearTranslation();
     this.disconnecting.set(true);
+    const forgetting = this.canForgetChatGPT();
     try {
       await chatGPT.disconnect();
-      this.chatGPTConnected.set(false);
+      this.chatGPTConnection.set({ connected: false });
     } catch (error) {
       if (chatGPTErrorCode(error) === 'REVOCATION_UNCONFIRMED') {
-        this.chatGPTConnected.set(false);
+        this.chatGPTConnection.set({ connected: false });
         this.translationError.set('Disconnected from MyWords. ChatGPT could not confirm that access was revoked.');
       } else {
-        this.translationError.set('Couldn’t confirm that ChatGPT disconnected. Try again.');
-        const connection = await chatGPT.status().catch(() => undefined);
-        if (connection) this.chatGPTConnected.set(connection.connected);
+        this.translationError.set(forgetting
+          ? 'Couldn’t forget the saved ChatGPT account. Try again.'
+          : 'Couldn’t confirm that ChatGPT disconnected. Try again.');
       }
     } finally {
       this.disconnecting.set(false);
+      this.checkConnection();
     }
   }
 
@@ -233,8 +238,8 @@ export class AppComponent {
     if (this.disconnecting()) return;
     const check = new AbortController();
     this.connectionCheck = check;
-    void chatGPT.status(check.signal).then(({ connected }) => {
-      if (!check.signal.aborted) this.chatGPTConnected.set(connected);
+    void chatGPT.status(check.signal).then(connection => {
+      if (!check.signal.aborted) this.chatGPTConnection.set(connection);
     }).catch(() => {
       // Reading and saving words works even when ChatGPT cannot be reached.
     });
@@ -264,10 +269,13 @@ export class AppComponent {
       if (task.signal.aborted) return;
       const code = chatGPTErrorCode(error);
       if (code === 'SIGN_IN_REQUIRED') {
-        this.chatGPTConnected.set(false);
-        this.signInDialog()?.nativeElement.showModal();
+        this.chatGPTConnection.update(connection => ({ ...connection, connected: false }));
+        this.translationError.set('Request suggestions to sign in to ChatGPT again.');
       } else {
         this.handleTranslationError(code);
+      }
+      if (code === 'SIGN_IN_REQUIRED' || this.translationPhase() !== 'checking') {
+        this.checkConnection();
       }
     } finally {
       if (!task.signal.aborted) {

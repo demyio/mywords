@@ -58,10 +58,14 @@
                 }
               </ul>
             }
-            @if (chatGPTConnected()) {
+            @if (chatGPTConnected() || canForgetChatGPT()) {
               <button type="button" class="text-button translation-link"
                 [disabled]="disconnecting() || busy()" (click)="disconnectChatGPT()">
-                {{ disconnecting() ? 'Disconnecting…' : 'Disconnect ChatGPT' }}
+                @if (canForgetChatGPT()) {
+                  {{ disconnecting() ? 'Forgetting…' : 'Forget ChatGPT account' }}
+                } @else {
+                  {{ disconnecting() ? 'Disconnecting…' : 'Disconnect ChatGPT' }}
+                }
               </button>
             }
           </div>

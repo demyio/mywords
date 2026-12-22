@@ -207,3 +207,54 @@ test('links to ChatGPT usage when the account reaches its limit', async ({ page 
   await expect(page.getByRole('link', { name: 'View ChatGPT usage' }))
     .toHaveAttribute('href', 'https://chatgpt.com/settings/usage');
 });
+
+test('forgets the saved ChatGPT account after the session expires', async ({ page }) => {
+  let connected = true;
+  let hasRegistration = true;
+  await page.route('**/api/chatgpt/status', route => route.fulfill({ json: { connected, hasRegistration } }));
+  await page.route('**/api/chatgpt/translate', route => {
+    connected = false;
+    return route.fulfill({ status: 401, json: { code: 'SIGN_IN_REQUIRED' } });
+  });
+  await page.route('**/api/chatgpt/disconnect', route => {
+    hasRegistration = false;
+    return route.fulfill({ status: 204 });
+  });
+
+  await openAdd(page);
+  await expect(page.getByRole('button', { name: 'Disconnect ChatGPT' })).toBeVisible();
+  await english(page).fill('draft');
+  await translate(page).click();
+  await expect(page.getByRole('alert')).toContainText('sign in to ChatGPT again');
+  const forget = page.getByRole('button', { name: 'Forget ChatGPT account' });
+  const disconnected = page.waitForResponse(response => response.url().endsWith('/api/chatgpt/disconnect'));
+  await forget.click();
+  expect((await disconnected).status()).toBe(204);
+  await expect(forget).toHaveCount(0);
+  await expect(english(page)).toHaveValue('draft');
+  await translate(page).click();
+  await expect(page.getByRole('dialog', { name: 'Translate with ChatGPT' })).toBeVisible();
+});
+
+test('shows the saved account action after a failed sign-in', async ({ page, context }) => {
+  let hasRegistration = false;
+  await page.route('**/api/chatgpt/status', route => route.fulfill({
+    json: { connected: false, hasRegistration, signInError: hasRegistration ? 'SIGN_IN_FAILED' : undefined },
+  }));
+  await page.route('**/api/chatgpt/sign-in', route =>
+    route.fulfill({ json: { url: '/mock-chatgpt-sign-in', attemptId: 'failed-attempt' } }));
+  await page.route('**/api/chatgpt/cancel-sign-in', route => route.fulfill({ json: {} }));
+  await context.route('**/mock-chatgpt-sign-in', route => {
+    hasRegistration = true;
+    return route.fulfill({ contentType: 'text/html', body: '<title>Sign-in failed</title>' });
+  });
+
+  await openAdd(page);
+  const forget = page.getByRole('button', { name: 'Forget ChatGPT account' });
+  await expect(forget).toHaveCount(0);
+  await english(page).fill('draft');
+  await translate(page).click();
+  await page.getByRole('button', { name: 'Continue with ChatGPT' }).click();
+  await expect(page.getByRole('alert')).toContainText('Couldn’t sign in to ChatGPT');
+  await expect(forget).toBeVisible();
+});
