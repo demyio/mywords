@@ -184,7 +184,6 @@ export async function chatgptConnection(store, origin, fetcher = fetch) {
             signal: AbortSignal.any([init.signal, access.signal]),
           }));
           if (access.signal.aborted) throw signInRequired();
-          if (!options.length) throw new ApiError(400, 'INVALID_INPUT');
           return options;
         } catch (error) {
           if (access.signal.aborted) throw signInRequired();

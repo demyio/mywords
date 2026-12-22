@@ -56,6 +56,7 @@ test('OAuth validates the callback, streams fixed Luna settings, rotates tokens 
   const key = { ...publicKey.export({ format: 'jwk' }), kid: 'key-one' };
   const clientId = 'mywords-test-client';
   const content = 'trade-off';
+  let upstreamOptions = ['компроміс', 'баланс'];
   let signedInWith;
   let refreshCount = 0;
   let revoked;
@@ -123,7 +124,7 @@ test('OAuth validates the callback, streams fixed Luna settings, rotates tokens 
     assert.deepEqual([body.model, body.reasoning.effort, body.store, body.stream], ['gpt-6-luna', 'medium', false, true]);
     return new Response('data: ' + JSON.stringify({
       type: 'response.completed',
-      response: { status: 'completed', output_text: JSON.stringify({ options: ['компроміс', 'баланс'] }) },
+      response: { status: 'completed', output_text: JSON.stringify({ options: upstreamOptions }) },
     }) + '\n\n');
   });
 
@@ -173,6 +174,10 @@ test('OAuth validates the callback, streams fixed Luna settings, rotates tokens 
 
   const translations = await Promise.all([post('translate', { english: content }), post('translate', { english: content })]);
   for (const result of translations) assert.deepEqual(await result.json(), { options: ['компроміс', 'баланс'] });
+  upstreamOptions = [];
+  const empty = await post('translate', { english: content });
+  assert.equal(empty.status, 200);
+  assert.deepEqual(await empty.json(), { options: [] });
   assert.equal(refreshCount, 1);
   assert.equal(document.credentials.refreshToken, 'new-refresh');
   assert.deepEqual(await (await post('disconnect', {})).json(), {});
