@@ -17,17 +17,9 @@ jobs:
       image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
       options: --shm-size=1g
     timeout-minutes: 20
-    outputs:
-      has-ios: ${{ steps.native-project.outputs.exists }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Check for the iOS project
-        id: native-project
-        run: |
-          if [ -f apps/mobile/ios/App/App.xcodeproj/project.pbxproj ]; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '22'
           cache: npm
@@ -41,13 +33,11 @@ jobs:
 
   ios:
     name: iOS Simulator
-    needs: web
-    if: needs.web.outputs.has-ios == 'true'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '22'
           cache: npm
