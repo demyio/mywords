@@ -1,0 +1,178 @@
+<ion-app>
+  <div class="app-shell">
+    <main #screen class="screen" [class.editor-screen]="editor()">
+      @if (editor(); as form) {
+        <button type="button" class="cancel" [disabled]="busy()" (click)="cancelEditor()">Cancel</button>
+        <h1>{{ form.id ? 'Edit Word' : 'Add Word' }}</h1>
+
+        <form id="word-form" (submit)="$event.preventDefault(); save()">
+          <div class="field">
+            <label for="english">English</label>
+            <input id="english" placeholder="Word or phrase" autocomplete="off"
+              autocapitalize="none" spellcheck="false" lang="en" enterkeyhint="next"
+              [disabled]="busy()" [value]="draft().english" (input)="setDraft('english', $event)">
+          </div>
+          <div class="field">
+            <label for="ukrainian">Ukrainian</label>
+            <input id="ukrainian" placeholder="Translation" autocomplete="off"
+              autocapitalize="none" spellcheck="false" lang="uk" enterkeyhint="done"
+              [disabled]="busy()" [value]="draft().ukrainian" (input)="setDraft('ukrainian', $event)">
+          </div>
+
+          @if (duplicate(); as word) {
+            <div class="duplicate">
+              <p role="status">This word is already in Dictionary.</p>
+              <strong>{{ word.english }}</strong>
+              <p lang="uk">{{ word.ukrainian }}</p>
+              <button type="button" class="text-button" (click)="openEditor(word)">Edit Existing Word</button>
+            </div>
+          }
+        </form>
+
+        <div class="editor-actions">
+          <button class="action primary" type="submit" form="word-form" [disabled]="!canSave()">
+            {{ form.id ? 'Save Changes' : 'Save Word' }}
+          </button>
+          @if (form.id) {
+            <button class="action secondary" type="button" [disabled]="busy()" (click)="confirmDelete()">
+              Delete Word
+            </button>
+          }
+        </div>
+      } @else if (tab() === 'practice') {
+        <h1>Practice</h1>
+        @if (loaded()) {
+          @if (current(); as word) {
+            <div class="practice">
+              <p class="card-count" aria-live="polite">Card {{ cardNumber() }} of {{ segments().length }}</p>
+              <div class="progress" aria-hidden="true">
+                @for (id of segments(); track id; let index = $index) {
+                  <span [class.active]="index < cardNumber()"></span>
+                }
+              </div>
+              <div class="card" [class.revealed]="revealed()" aria-live="polite">
+                <strong class="english">{{ word.english }}</strong>
+                @if (revealed()) {
+                  <strong class="translation" lang="uk">{{ word.ukrainian }}</strong>
+                }
+              </div>
+              <div class="practice-actions">
+                @if (revealed()) {
+                  <button type="button" class="action secondary" [disabled]="busy()" (click)="rate('again')">Again</button>
+                  <button type="button" class="action primary" [disabled]="busy()" (click)="rate('got-it')">Got It</button>
+                } @else {
+                  <button type="button" class="action primary" [disabled]="busy()" (click)="reveal()">Show Translation</button>
+                }
+              </div>
+            </div>
+          } @else if (words().length) {
+            <div class="caught-up">
+              <div class="complete-icon"><ion-icon [icon]="icons.checkmark" aria-hidden="true"></ion-icon></div>
+              <h2>All caught up</h2>
+            </div>
+            <div class="practice-actions">
+              <button type="button" class="action secondary" [disabled]="busy()" (click)="reviewAgain()">Review Again</button>
+            </div>
+          } @else {
+            <section class="empty">
+              <h2>No cards yet</h2>
+              <p>Add a word to start practicing.</p>
+              <button type="button" class="action primary" (click)="openEditor()">Add First Word</button>
+            </section>
+          }
+        }
+      } @else {
+        <header class="dictionary-heading">
+          <h1>Dictionary</h1>
+          @if (loaded() && words().length) {
+            <p aria-live="polite">
+              @if (query().trim()) {
+                {{ filteredWords().length }} {{ filteredWords().length === 1 ? 'result' : 'results' }}
+              } @else {
+                {{ words().length }} {{ words().length === 1 ? 'word' : 'words' }}
+              }
+            </p>
+          }
+        </header>
+        @if (loaded()) {
+          @if (words().length) {
+            <div class="search">
+              <ion-icon [icon]="icons.searchOutline" aria-hidden="true"></ion-icon>
+              <input type="search" aria-label="Search words" placeholder="Search words"
+                [value]="query()" (input)="query.set($any($event.target).value)">
+              @if (query()) {
+                <button type="button" aria-label="Clear search" (click)="query.set('')">
+                  <ion-icon [icon]="icons.close" aria-hidden="true"></ion-icon>
+                </button>
+              }
+            </div>
+            @if (filteredWords().length) {
+              <ul class="words">
+                @for (word of filteredWords(); track word.id) {
+                  <li>
+                    <div>
+                      <strong>{{ word.english }}</strong>
+                      <span lang="uk">{{ word.ukrainian }}</span>
+                    </div>
+                    <button type="button" class="text-button" [attr.aria-label]="'Edit ' + word.english"
+                      (click)="openEditor(word)">Edit</button>
+                  </li>
+                }
+              </ul>
+            } @else {
+              <section class="empty">
+                <h2>No results</h2>
+                <p>Try another word or clear the search.</p>
+                <button type="button" class="action secondary" (click)="query.set('')">Clear Search</button>
+              </section>
+            }
+          } @else {
+            <section class="empty">
+              <h2>No words yet</h2>
+              <p>Add a word to start your dictionary.</p>
+              <button type="button" class="action primary" (click)="openEditor()">Add First Word</button>
+            </section>
+          }
+        }
+      }
+
+      @if (error()) {
+        <div class="storage-error">
+          <p role="alert">{{ error() }}</p>
+          @if (error().includes('Try again')) {
+            <button type="button" class="text-button" (click)="retry()">Retry</button>
+          }
+        </div>
+      } @else if (!loaded()) {
+        <p class="loading" role="status">Loading words…</p>
+      }
+    </main>
+
+    @if (!editor()) {
+      <nav class="bottom-nav" aria-label="Main navigation">
+        <button type="button" [attr.aria-current]="tab() === 'practice' ? 'page' : null" (click)="selectTab('practice')">
+          <ion-icon [icon]="icons.layersOutline" aria-hidden="true"></ion-icon>
+          <span>Practice</span>
+        </button>
+        <button type="button" [attr.aria-current]="tab() === 'dictionary' ? 'page' : null" (click)="selectTab('dictionary')">
+          <ion-icon [icon]="icons.bookOutline" aria-hidden="true"></ion-icon>
+          <span>Dictionary</span>
+        </button>
+        <button type="button" class="add" aria-label="Add Word" [disabled]="!loaded() || busy()" (click)="openEditor()">
+          <ion-icon [icon]="icons.add" aria-hidden="true"></ion-icon>
+        </button>
+      </nav>
+    }
+    <div class="toast" role="status" [class.visible]="toast()">{{ toast() }}</div>
+
+    <dialog #deleteDialog aria-labelledby="delete-title" aria-describedby="delete-description"
+      (cancel)="$event.preventDefault(); closeDelete()">
+      <h2 id="delete-title">Delete Word?</h2>
+      <p id="delete-description">“{{ wordToDelete()?.english }}” will be removed from Dictionary.</p>
+      <div class="dialog-actions">
+        <button type="button" class="action secondary" autofocus (click)="closeDelete()">Cancel</button>
+        <button type="button" class="action primary" (click)="delete()">Delete Word</button>
+      </div>
+    </dialog>
+  </div>
+</ion-app>

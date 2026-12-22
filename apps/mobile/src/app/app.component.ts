@@ -1,0 +1,214 @@
+import {
+  Component, computed, DestroyRef, ElementRef, inject, signal, viewChild,
+} from '@angular/core';
+import { IonApp, IonIcon } from '@ionic/angular/standalone';
+import {
+  dictionaryWords, deleteWord, emptyStudy, grade, reviewAgain, saveWord, startDuePractice,
+  type StudyState, type Word, type WordDraft,
+} from '@mywords/core';
+import { bookOutline, checkmark, close, layersOutline, add, searchOutline } from 'ionicons/icons';
+import { StudyStore } from './study-store';
+
+type Tab = 'practice' | 'dictionary';
+type Editor = { id?: string; returnTab: Tab };
+
+@Component({
+  selector: 'app-root',
+  standalone: true,
+  imports: [IonApp, IonIcon],
+  templateUrl: './app.component.html',
+  styleUrl: './app.component.scss',
+})
+export class AppComponent {
+  private readonly store = inject(StudyStore);
+  private readonly state = signal(emptyStudy());
+  private retryAction?: () => void;
+  private toastTimer?: ReturnType<typeof setTimeout>;
+  private readonly deleteDialog = viewChild<ElementRef<HTMLDialogElement>>('deleteDialog');
+  private readonly screen = viewChild<ElementRef<HTMLElement>>('screen');
+
+  readonly icons = { bookOutline, checkmark, close, layersOutline, add, searchOutline };
+  readonly tab = signal<Tab>('practice');
+  readonly editor = signal<Editor | null>(null);
+  readonly draft = signal<WordDraft>({ english: '', ukrainian: '' });
+  readonly query = signal('');
+  readonly duplicate = signal<Word | null>(null);
+  readonly wordToDelete = signal<Word | null>(null);
+  readonly revealed = signal(false);
+  readonly loaded = signal(false);
+  readonly busy = signal(false);
+  readonly error = signal('');
+  readonly toast = signal('');
+
+  readonly words = computed(() => this.state().words);
+  readonly filteredWords = computed(() => dictionaryWords(this.words(), this.query()));
+  readonly session = computed(() => this.state().session);
+  readonly current = computed(() => this.words().find(word => word.id === this.session()?.pending[0]));
+  readonly segments = computed(() => {
+    const session = this.session();
+    return session ? [...session.completed, ...session.pending] : [];
+  });
+  readonly cardNumber = computed(() => (this.session()?.completed.length ?? 0) + 1);
+  readonly canSave = computed(() =>
+    !!this.draft().english.trim() && !!this.draft().ukrainian.trim() && !this.busy());
+
+  constructor() {
+    const refresh = () => {
+      if (this.loaded() && this.tab() === 'practice' && !this.editor() &&
+          !this.session()?.pending.length && !this.error()) this.refresh();
+    };
+    const refreshTimer = setInterval(refresh, 15_000);
+    window.addEventListener('focus', refresh);
+    inject(DestroyRef).onDestroy(() => {
+      clearInterval(refreshTimer);
+      clearTimeout(this.toastTimer);
+      window.removeEventListener('focus', refresh);
+    });
+    this.refresh();
+  }
+
+  selectTab(tab: Tab): void {
+    this.tab.set(tab);
+    this.scrollToTop();
+    if (tab === 'practice' && !this.error()) this.refresh();
+  }
+
+  private refresh(): void {
+    this.update(state => startDuePractice(state, Date.now()), () => this.loaded.set(true));
+  }
+
+  reveal(): void {
+    if (!this.busy() && this.current()) this.revealed.set(true);
+  }
+
+  rate(outcome: 'again' | 'got-it'): void {
+    const id = this.current()?.id;
+    if (!id || !this.revealed()) return;
+
+    this.update(state => grade(state, id, outcome, Date.now()), () => this.revealed.set(false));
+  }
+
+  reviewAgain(): void {
+    this.update(reviewAgain, () => this.revealed.set(false));
+  }
+
+  openEditor(word?: Word): void {
+    if (!this.loaded() || this.busy()) return;
+    this.editor.set({ id: word?.id, returnTab: this.editor()?.returnTab ?? this.tab() });
+    this.draft.set({ english: word?.english ?? '', ukrainian: word?.ukrainian ?? '' });
+    this.duplicate.set(null);
+    this.error.set('');
+    this.retryAction = undefined;
+    this.scrollToTop();
+  }
+
+  cancelEditor(): void {
+    const editor = this.editor();
+    if (!editor || this.busy()) return;
+    this.editor.set(null);
+    this.duplicate.set(null);
+    this.error.set('');
+    this.retryAction = undefined;
+    this.selectTab(editor.returnTab);
+  }
+
+  setDraft(field: keyof WordDraft, event: Event): void {
+    this.draft.update(draft => ({ ...draft, [field]: (event.target as HTMLInputElement).value }));
+    this.duplicate.set(null);
+    this.error.set('');
+    this.retryAction = undefined;
+  }
+
+  save(): void {
+    const editor = this.editor();
+    if (!editor || !this.canSave()) return;
+
+    const draft = this.draft();
+    const id = crypto.randomUUID();
+    void this.run(async () => {
+      const editedCurrent = this.current()?.id === editor.id;
+      const update = await this.store.update(state => {
+        const result = saveWord(state, draft, id, Date.now(), editor.id);
+        return { state: result.status === 'saved' ? result.state : state, result };
+      });
+
+      this.state.set(update.state);
+      if (update.result.status === 'duplicate') {
+        this.duplicate.set(update.result.word);
+      } else if (update.result.status === 'saved') {
+        if (editedCurrent) this.revealed.set(false);
+        this.finishEditor(editor.id ? 'Changes saved' : 'Word saved');
+      } else {
+        this.error.set('This word is unavailable. Return to Dictionary and try again.');
+      }
+    });
+  }
+
+  confirmDelete(): void {
+    const word = this.words().find(item => item.id === this.editor()?.id);
+    if (!word || this.busy()) return;
+    this.wordToDelete.set(word);
+    this.deleteDialog()?.nativeElement.showModal();
+  }
+
+  closeDelete(): void {
+    this.deleteDialog()?.nativeElement.close();
+    this.wordToDelete.set(null);
+  }
+
+  delete(): void {
+    const word = this.wordToDelete();
+    if (!word || this.busy()) return;
+
+    this.closeDelete();
+    const deletingCurrent = this.current()?.id === word.id;
+    this.update(state => startDuePractice(deleteWord(state, word.id), Date.now()), () => {
+      if (deletingCurrent) this.revealed.set(false);
+      this.finishEditor('Word deleted');
+    });
+  }
+
+  retry(): void {
+    this.retryAction?.();
+  }
+
+  private finishEditor(message: string): void {
+    this.editor.set(null);
+    this.query.set('');
+    this.selectTab('dictionary');
+    clearTimeout(this.toastTimer);
+    this.toast.set(message);
+    this.toastTimer = setTimeout(() => this.toast.set(''), 2400);
+  }
+
+  private update(change: (state: StudyState) => StudyState, finish: () => void): void {
+    void this.run(async () => {
+      const update = await this.store.update(state => ({ state: change(state), result: undefined }));
+      if (this.current()?.id !== update.state.session?.pending[0]) this.revealed.set(false);
+      this.state.set(update.state);
+      finish();
+    });
+  }
+
+  private async run(action: () => Promise<void>): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set(true);
+    this.error.set('');
+    this.retryAction = undefined;
+    try {
+      await action();
+    } catch (error) {
+      console.error('MyWords storage operation failed', error);
+      this.error.set(this.loaded()
+        ? 'Your change couldn’t be saved. Try again.'
+        : 'MyWords couldn’t load your words. Try again.');
+      this.retryAction = () => { void this.run(action); };
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  private scrollToTop(): void {
+    this.screen()?.nativeElement.scrollTo(0, 0);
+  }
+}
