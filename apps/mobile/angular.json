@@ -20,6 +20,11 @@
           },
           "configurations": {
             "production": { "outputHashing": "all" },
+            "pwa": {
+              "baseHref": "/mywords/",
+              "outputPath": "dist-pwa",
+              "assets": [{ "glob": "**/*", "input": "src/pwa/assets", "output": "/" }]
+            },
             "development": { "optimization": false, "sourceMap": true }
           },
           "defaultConfiguration": "production"

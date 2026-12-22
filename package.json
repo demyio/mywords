@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node apps/local-server/start.mjs",
     "build": "npm run build -w @mywords/mobile",
+    "build:pwa": "npm run build:pwa -w @mywords/mobile",
     "test": "vitest run && node --test experiments/chatgpt-translation/protocol.test.mjs apps/local-server/*.test.mjs",
     "test:e2e": "playwright test",
     "ios:sync": "npm run ios:sync -w @mywords/mobile"

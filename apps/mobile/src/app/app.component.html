@@ -10,14 +10,15 @@
             <label for="english">English</label>
             <input id="english" placeholder="Word or phrase" autocomplete="off"
               autocapitalize="none" spellcheck="false" lang="en" enterkeyhint="next"
-              [disabled]="busy()" [value]="draft().english" (input)="setDraft('english', $event)">
+              [disabled]="busy()" [value]="draft().english" (input)="setDraft('english', $event); transferMessage.set(''); showPrompt.set(false)">
           </div>
           <div class="field">
             <label for="ukrainian">Ukrainian</label>
-            <div class="translation-row">
+            <div [class.translation-row]="!staticApp">
               <input #ukrainianInput id="ukrainian" placeholder="Translation" autocomplete="off"
                 autocapitalize="none" spellcheck="false" lang="uk" enterkeyhint="done"
                 [disabled]="busy()" [value]="draft().ukrainian" (input)="setDraft('ukrainian', $event)">
+              @if (!staticApp) {
               <button type="button" class="translate-button" aria-label="Suggest translations with ChatGPT"
                 title="Suggest translations with ChatGPT" [disabled]="!canTranslate()"
                 [attr.aria-busy]="translationPhase() ? 'true' : null" (click)="suggestTranslations()">
@@ -27,7 +28,14 @@
                   <ion-icon [icon]="icons.languageOutline" aria-hidden="true"></ion-icon>
                 }
               </button>
+              }
             </div>
+            @if (staticApp) {
+              <textarea #promptText [hidden]="!showPrompt()" class="transfer" aria-label="ChatGPT prompt" readonly [value]="'Suggest up to five natural Ukrainian translations for this English word or phrase: ' + draft().english.trim()"></textarea>
+              <button type="button" class="text-button translation-link" [disabled]="!draft().english.trim()"
+                (click)="copyText(promptText, true)">Copy prompt for ChatGPT</button>
+              <p class="account-status" role="status">{{ transferMessage() }} Paste the prompt in ChatGPT, then enter your chosen translation here.</p>
+            }
 
             <div role="status" class="translation-status">
               @switch (translationPhase()) {
@@ -87,6 +95,7 @@
         </button>
         <h1 #settingsHeading tabindex="-1">Settings</h1>
 
+        @if (!staticApp) {
         <section class="account-settings" aria-labelledby="chatgpt-heading">
           <h2 id="chatgpt-heading">ChatGPT</h2>
           <p #accountStatus class="account-status" role="status" tabindex="-1">
@@ -121,6 +130,21 @@
           @if (accountError(); as message) {
             <p class="account-error" role="alert">{{ message }}</p>
           }
+        </section>
+        }
+        <section class="account-settings" aria-labelledby="backup-title">
+          <h2 id="backup-title">Dictionary backup</h2>
+          @if (!backupReady()) {
+            <p class="account-status">Loading dictionary…</p>
+          } @else if (hasWords()) {
+            <p class="account-status">Copy your words and progress. Keep this text private. Restore it in Settings on a device with an empty dictionary.</p>
+            <textarea #source class="transfer" aria-label="Backup text" readonly [value]="backupText()"></textarea>
+            <button class="action secondary" type="button" (click)="copyText(source)">Copy backup</button>
+          } @else {
+            <textarea #target class="transfer" aria-label="Backup text" placeholder="Paste your MyWords backup" autocapitalize="none" spellcheck="false"></textarea>
+            <button class="action secondary" type="button" [disabled]="busy()" (click)="restore(target.value)">Restore backup</button>
+          }
+          <p class="account-status" role="status">{{ transferMessage() }}</p>
         </section>
       } @else if (tab() === 'practice') {
         <h1>Practice</h1>

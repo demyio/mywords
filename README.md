@@ -63,3 +63,15 @@ xcodebuild -project apps/mobile/ios/App/App.xcodeproj -scheme App \
 ```
 
 Run `npm run ios:sync` again after changing the web app. Xcode resolves Capacitor through Swift Package Manager.
+
+## Installable web app
+
+Run `npm run build:pwa` and serve the contents of `apps/mobile/dist-pwa/browser` over HTTPS at `/mywords/`. Use a trusted origin. All apps on the same origin can access its IndexedDB. Deploy only the static output. Never upload backups or sign-in files.
+
+On iPhone, open the deployed URL in Safari, choose Share → Add to Home Screen, then open MyWords from its icon while online. Let the first load finish. Practice, Dictionary and manual entry work offline after the service worker has cached the build. Close all MyWords windows and reopen to activate a downloaded update.
+
+The installed web app has separate storage from Capacitor. Before switching, open Dictionary → Settings → Copy backup in an updated source app. In the installed PWA, open Dictionary → Settings, paste into Backup text and choose Restore backup. Restore requires an empty dictionary. Backups contain plain text words and practice progress. Keep a private copy outside the browser in case site data is deleted. ChatGPT credentials are excluded.
+
+Static hosting has no local OAuth listener. Copy prompt for ChatGPT copies a request for manual use in ChatGPT. Paste the selected answer into Ukrainian. The native and local development builds retain integrated suggestions.
+
+After building, run `npx playwright test -c pwa-tests/playwright.config.ts` to verify offline reloads.

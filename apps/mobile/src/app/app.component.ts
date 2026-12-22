@@ -1,3 +1,4 @@
+import { backup, readBackup } from './backup';
 import {
   afterNextRender, Component, computed, DestroyRef, ElementRef, inject, Injector, signal, viewChild,
 } from '@angular/core';
@@ -107,10 +108,50 @@ export class AppComponent {
     if (tab === 'practice' && !this.error()) this.refresh();
   }
 
+  readonly staticApp = !!document.querySelector('meta[name="mywords-static"][content="true"]');
+  readonly transferMessage = signal('');
+  readonly hasWords = computed(() => this.state().words.length > 0);
+  readonly backupText = computed(() => backup(this.state()));
+
+  readonly showPrompt = signal(false);
+
+  async copyText(field: HTMLTextAreaElement, prompt = false): Promise<void> {
+    if (!prompt) field.select();
+    try {
+      await navigator.clipboard.writeText(field.value);
+      this.transferMessage.set('Copied');
+    } catch {
+      if (prompt) this.showPrompt.set(true);
+      this.transferMessage.set('Select the text and copy it manually.');
+    }
+  }
+
+  restore(text: string): void {
+    const imported = readBackup(text);
+    if (!imported) {
+      this.transferMessage.set('Paste a valid MyWords backup with at least one word.');
+      return;
+    }
+    void this.run(async () => {
+      const update = await this.store.update(state => state.words.length
+        ? { state, result: false }
+        : { state: startDuePractice(imported, Date.now()), result: true });
+      this.state.set(update.state);
+      this.query.set('');
+      this.revealed.set(false);
+      this.transferMessage.set(update.result ? 'Backup restored.' : 'Dictionary already contains words.');
+    });
+  }
+
+  readonly backupReady = signal(false);
+
   openSettings(): void {
+    this.backupReady.set(false);
+    this.update(state => state, () => this.backupReady.set(true));
+    this.transferMessage.set('');
     this.settingsOpen.set(true);
     this.scrollToTop();
-    if (!this.disconnecting()) {
+    if (!this.staticApp && !this.disconnecting()) {
       this.accountError.set('');
       this.checkConnection();
     }
@@ -158,6 +199,8 @@ export class AppComponent {
   openEditor(word?: Word): void {
     if (!this.loaded() || this.busy()) return;
     this.clearTranslation();
+    this.transferMessage.set('');
+    this.showPrompt.set(false);
     this.editor.set({ word, returnTab: this.editor()?.returnTab ?? this.tab() });
     this.draft.set({ english: word?.english ?? '', ukrainian: word?.ukrainian ?? '' });
     this.duplicate.set(null);

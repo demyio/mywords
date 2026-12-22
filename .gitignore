@@ -1,6 +1,7 @@
 node_modules/
 .angular/
 dist/
+dist-pwa/
 coverage/
 playwright-report/
 test-results/

@@ -31,6 +31,11 @@ jobs:
       - name: Run browser tests
         run: npm run test:e2e
 
+      - name: Check offline PWA in Chromium and WebKit
+        run: |
+          npm run build:pwa
+          npx playwright test -c pwa-tests/playwright.config.ts
+
   ios:
     name: iOS Simulator
     runs-on: macos-15-intel

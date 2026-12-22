@@ -5,6 +5,7 @@
   "scripts": {
     "start": "ng serve",
     "build": "ng build",
+    "build:pwa": "ng build --configuration production,pwa && node scripts/build-pwa.mjs",
     "ios:sync": "npm run build && cap sync ios"
   },
   "dependencies": {
