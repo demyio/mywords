@@ -3,7 +3,7 @@
     <main #screen class="screen" [class.editor-screen]="editor()">
       @if (editor(); as form) {
         <button type="button" class="cancel" [disabled]="busy()" (click)="cancelEditor()">Cancel</button>
-        <h1>{{ form.id ? 'Edit Word' : 'Add Word' }}</h1>
+        <h1>{{ form.word ? 'Edit Word' : 'Add Word' }}</h1>
 
         <form id="word-form" (submit)="$event.preventDefault(); save()">
           <div class="field">
@@ -31,9 +31,9 @@
 
         <div class="editor-actions">
           <button class="action primary" type="submit" form="word-form" [disabled]="!canSave()">
-            {{ form.id ? 'Save Changes' : 'Save Word' }}
+            {{ form.word ? 'Save Changes' : 'Save Word' }}
           </button>
-          @if (form.id) {
+          @if (form.word) {
             <button class="action secondary" type="button" [disabled]="busy()" (click)="confirmDelete()">
               Delete Word
             </button>
@@ -46,8 +46,12 @@
             <div class="practice">
               <p class="card-count" aria-live="polite">Card {{ cardNumber() }} of {{ segments().length }}</p>
               <div class="progress" aria-hidden="true">
-                @for (id of segments(); track id; let index = $index) {
-                  <span [class.active]="index < cardNumber()"></span>
+                @if (segments().length <= 32) {
+                  @for (id of segments(); track id; let index = $index) {
+                    <span [class.active]="index < cardNumber()"></span>
+                  }
+                } @else {
+                  <span class="continuous" [style.--progress]="(100 * cardNumber() / segments().length) + '%'"></span>
                 }
               </div>
               <div class="card" [class.revealed]="revealed()" aria-live="polite">
@@ -151,11 +155,11 @@
     @if (!editor()) {
       <nav class="bottom-nav" aria-label="Main navigation">
         <button type="button" [attr.aria-current]="tab() === 'practice' ? 'page' : null" (click)="selectTab('practice')">
-          <ion-icon [icon]="icons.layersOutline" aria-hidden="true"></ion-icon>
+          <ion-icon [icon]="tab() === 'practice' ? icons.card : icons.cardOutline" aria-hidden="true"></ion-icon>
           <span>Practice</span>
         </button>
         <button type="button" [attr.aria-current]="tab() === 'dictionary' ? 'page' : null" (click)="selectTab('dictionary')">
-          <ion-icon [icon]="icons.bookOutline" aria-hidden="true"></ion-icon>
+          <ion-icon [icon]="tab() === 'dictionary' ? icons.book : icons.bookOutline" aria-hidden="true"></ion-icon>
           <span>Dictionary</span>
         </button>
         <button type="button" class="add" aria-label="Add Word" [disabled]="!loaded() || busy()" (click)="openEditor()">

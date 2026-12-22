@@ -4,13 +4,17 @@ import {
 import { IonApp, IonIcon } from '@ionic/angular/standalone';
 import {
   dictionaryWords, deleteWord, emptyStudy, grade, reviewAgain, saveWord, startDuePractice,
-  type StudyState, type Word, type WordDraft,
+  type SaveResult, type StudyState, type Word, type WordDraft,
 } from '@mywords/core';
-import { bookOutline, checkmark, close, layersOutline, add, searchOutline } from 'ionicons/icons';
+import { book, bookOutline, card, cardOutline, checkmark, close, add, searchOutline } from 'ionicons/icons';
 import { StudyStore } from './study-store';
 
 type Tab = 'practice' | 'dictionary';
-type Editor = { id?: string; returnTab: Tab };
+type Editor = { word?: Word; returnTab: Tab };
+
+function sameWord(expected: Word, actual?: Word): boolean {
+  return expected.english === actual?.english && expected.ukrainian === actual.ukrainian;
+}
 
 @Component({
   selector: 'app-root',
@@ -27,7 +31,7 @@ export class AppComponent {
   private readonly deleteDialog = viewChild<ElementRef<HTMLDialogElement>>('deleteDialog');
   private readonly screen = viewChild<ElementRef<HTMLElement>>('screen');
 
-  readonly icons = { bookOutline, checkmark, close, layersOutline, add, searchOutline };
+  readonly icons = { book, bookOutline, card, cardOutline, checkmark, close, add, searchOutline };
   readonly tab = signal<Tab>('practice');
   readonly editor = signal<Editor | null>(null);
   readonly draft = signal<WordDraft>({ english: '', ukrainian: '' });
@@ -82,19 +86,30 @@ export class AppComponent {
   }
 
   rate(outcome: 'again' | 'got-it'): void {
-    const id = this.current()?.id;
-    if (!id || !this.revealed()) return;
+    const word = this.current();
+    const session = this.session();
+    if (!word || !session || !this.revealed()) return;
 
-    this.update(state => grade(state, id, outcome, Date.now()), () => this.revealed.set(false));
+    const wasRepeated = session.repeated.includes(word.id);
+    this.update(state => {
+      const current = state.session;
+      const latest = state.words.find(item => item.id === word.id);
+      if (!sameWord(word, latest) || current?.mode !== session.mode ||
+          current.repeated.includes(word.id) !== wasRepeated) return state;
+      return grade(state, word.id, outcome, Date.now());
+    }, () => this.revealed.set(false));
   }
 
   reviewAgain(): void {
-    this.update(reviewAgain, () => this.revealed.set(false));
+    this.update(state => {
+      const scheduled = startDuePractice(state, Date.now());
+      return scheduled.session?.pending.length ? scheduled : reviewAgain(scheduled);
+    }, () => this.revealed.set(false));
   }
 
   openEditor(word?: Word): void {
     if (!this.loaded() || this.busy()) return;
-    this.editor.set({ id: word?.id, returnTab: this.editor()?.returnTab ?? this.tab() });
+    this.editor.set({ word, returnTab: this.editor()?.returnTab ?? this.tab() });
     this.draft.set({ english: word?.english ?? '', ukrainian: word?.ukrainian ?? '' });
     this.duplicate.set(null);
     this.error.set('');
@@ -124,11 +139,15 @@ export class AppComponent {
     if (!editor || !this.canSave()) return;
 
     const draft = this.draft();
-    const id = crypto.randomUUID();
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      byte => byte.toString(16).padStart(2, '0')).join('');
     void this.run(async () => {
-      const editedCurrent = this.current()?.id === editor.id;
-      const update = await this.store.update(state => {
-        const result = saveWord(state, draft, id, Date.now(), editor.id);
+      const editedCurrent = this.current()?.id === editor.word?.id;
+      const update = await this.store.update<SaveResult | { status: 'conflict' }>(state => {
+        if (editor.word && !sameWord(editor.word, state.words.find(item => item.id === editor.word?.id))) {
+          return { state, result: { status: 'conflict' as const } };
+        }
+        const result = saveWord(state, draft, id, Date.now(), editor.word?.id);
         return { state: result.status === 'saved' ? result.state : state, result };
       });
 
@@ -137,15 +156,15 @@ export class AppComponent {
         this.duplicate.set(update.result.word);
       } else if (update.result.status === 'saved') {
         if (editedCurrent) this.revealed.set(false);
-        this.finishEditor(editor.id ? 'Changes saved' : 'Word saved');
+        this.finishEditor(editor.word?.id ? 'Changes saved' : 'Word saved');
       } else {
-        this.error.set('This word is unavailable. Return to Dictionary and try again.');
+        this.error.set('This word changed. Return to Dictionary and reopen it.');
       }
     });
   }
 
   confirmDelete(): void {
-    const word = this.words().find(item => item.id === this.editor()?.id);
+    const word = this.editor()?.word;
     if (!word || this.busy()) return;
     this.wordToDelete.set(word);
     this.deleteDialog()?.nativeElement.showModal();
@@ -162,9 +181,19 @@ export class AppComponent {
 
     this.closeDelete();
     const deletingCurrent = this.current()?.id === word.id;
-    this.update(state => startDuePractice(deleteWord(state, word.id), Date.now()), () => {
+    void this.run(async () => {
+      const update = await this.store.update(state => {
+        const latest = state.words.find(item => item.id === word.id);
+        if (!sameWord(word, latest)) return { state, result: false };
+        return { state: startDuePractice(deleteWord(state, word.id), Date.now()), result: true };
+      });
+      this.state.set(update.state);
       if (deletingCurrent) this.revealed.set(false);
-      this.finishEditor('Word deleted');
+      if (update.result) {
+        this.finishEditor('Word deleted');
+      } else {
+        this.error.set('This word changed. Return to Dictionary and reopen it.');
+      }
     });
   }
 

@@ -92,6 +92,7 @@ h2 { font-size: 24px; font-weight: 800; letter-spacing: -.55px; }
 .progress { display: flex; gap: min(5px, 1vw); margin: 14px 0 33px; }
 .progress span { height: 3px; min-width: 0; flex: 1; border-radius: 2px; background: #e9e9e9; }
 .progress .active { background: #111; }
+.progress .continuous { background: linear-gradient(to right, #111 var(--progress), #e9e9e9 var(--progress)); }
 .card {
   display: flex;
   flex: 0 0 auto;
