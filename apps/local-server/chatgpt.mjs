@@ -98,7 +98,12 @@ export async function chatgptConnection(store, origin, fetcher = fetch) {
 
   return {
     status() {
-      return { connected: Boolean(session.credentials), ...(signInError ? { signInError } : {}) };
+      const connected = Boolean(session.credentials);
+      return {
+        connected,
+        ...(!connected && session.registration ? { hasRegistration: true } : {}),
+        ...(signInError ? { signInError } : {}),
+      };
     },
     async begin() {
       invalidateAttempt(pending);

@@ -182,6 +182,25 @@ test('OAuth validates the callback, streams fixed Luna settings, rotates tokens 
   assert.deepEqual(await (await get('/api/chatgpt/status')).json(), { connected: false });
 });
 
+test('disconnect forgets a saved account with no remaining credentials', async (t) => {
+  const hostId = 'urn:uuid:00000000-0000-0000-0000-000000000001';
+  let document = { hostId, registration: { clientId: 'saved-client', subject: 'saved-account' } };
+  const store = {
+    async load() { return document; },
+    async save(next) { document = next; },
+  };
+  const { get, post } = await fixture(t, store, () => assert.fail('No renewable session to revoke'));
+  const status = '/api/chatgpt/status';
+  assert.deepEqual(await (await get(status)).json(), { connected: false, hasRegistration: true });
+  assert.deepEqual(await (await post('disconnect', {})).json(), {});
+  assert.deepEqual(await (await get(status)).json(), { connected: false });
+  assert.equal(document.hostId, hostId);
+  assert.equal(document.registration, undefined);
+  const { url } = await (await post('sign-in', {})).json();
+  const redirect = await get(new URL(url).pathname, { redirect: 'manual' });
+  assert.equal(new URL(redirect.headers.get('location')).searchParams.get('client_id'), 'dynamic_agent_client');
+});
+
 test('persists the registration in an owner-only credential file', async (t) => {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'mywords-test-'));
   t.after(() => rm(root, { force: true, recursive: true }));
