@@ -12,6 +12,10 @@ jobs:
   web:
     name: Web
     runs-on: ubuntu-24.04
+    container:
+      # Match the Playwright version in package-lock.json when updating this image.
+      image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
+      options: --shm-size=1g
     timeout-minutes: 20
     outputs:
       has-ios: ${{ steps.native-project.outputs.exists }}
@@ -20,7 +24,7 @@ jobs:
       - name: Check for the iOS project
         id: native-project
         run: |
-          if [[ -f apps/mobile/ios/App/App.xcodeproj/project.pbxproj ]]; then
+          if [ -f apps/mobile/ios/App/App.xcodeproj/project.pbxproj ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-node@v4
@@ -32,8 +36,6 @@ jobs:
         run: npm test
       - name: Build for production
         run: npm run build
-      - name: Install Playwright browsers and dependencies
-        run: npx playwright install --with-deps chromium webkit
       - name: Run browser tests
         run: npm run test:e2e
 
