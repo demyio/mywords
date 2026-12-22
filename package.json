@@ -1,0 +1,19 @@
+{
+  "name": "mywords",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "start": "npm run start -w @mywords/mobile",
+    "build": "npm run build -w @mywords/mobile",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "ios:sync": "npm run ios:sync -w @mywords/mobile"
+  },
+  "engines": { "node": ">=22.12.0" },
+  "devDependencies": {
+    "@playwright/test": "^1.51.1",
+    "fake-indexeddb": "^6.0.0",
+    "vitest": "^3.2.0"
+  }
+}
