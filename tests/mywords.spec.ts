@@ -149,3 +149,22 @@ test('a stale editor cannot overwrite or delete another tab’s changes', async 
   await page.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByText('shade')).toBeVisible();
 });
+
+test('Review Again preserves newly scheduled practice from another tab', async ({ page, context }) => {
+  await page.goto('/');
+  await addWord(page, 'nuance', 'нюанс');
+  await page.getByRole('button', { name: 'Practice' }).click();
+  await page.getByRole('button', { name: 'Show Translation' }).click();
+  await page.getByRole('button', { name: 'Got It' }).click();
+  await expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible();
+
+  const second = await context.newPage();
+  await second.goto('/');
+  await addWord(second, 'Book', 'книга');
+
+  await page.getByRole('button', { name: 'Review Again' }).dispatchEvent('click');
+  await expect(page.getByText('Book', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Show Translation' }).click();
+  await page.getByRole('button', { name: 'Got It' }).click();
+  await expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible();
+});

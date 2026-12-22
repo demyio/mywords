@@ -155,11 +155,11 @@
     @if (!editor()) {
       <nav class="bottom-nav" aria-label="Main navigation">
         <button type="button" [attr.aria-current]="tab() === 'practice' ? 'page' : null" (click)="selectTab('practice')">
-          <ion-icon [icon]="tab() === 'practice' ? icons.card : icons.cardOutline" aria-hidden="true"></ion-icon>
+          <span class="flashcard-icon" aria-hidden="true"><span></span></span>
           <span>Practice</span>
         </button>
         <button type="button" [attr.aria-current]="tab() === 'dictionary' ? 'page' : null" (click)="selectTab('dictionary')">
-          <ion-icon [icon]="tab() === 'dictionary' ? icons.book : icons.bookOutline" aria-hidden="true"></ion-icon>
+          <ion-icon [icon]="tab() === 'dictionary' ? icons.journal : icons.journalOutline" aria-hidden="true"></ion-icon>
           <span>Dictionary</span>
         </button>
         <button type="button" class="add" aria-label="Add Word" [disabled]="!loaded() || busy()" (click)="openEditor()">

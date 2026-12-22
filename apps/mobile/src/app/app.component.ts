@@ -6,7 +6,7 @@ import {
   dictionaryWords, deleteWord, emptyStudy, grade, reviewAgain, saveWord, startDuePractice,
   type SaveResult, type StudyState, type Word, type WordDraft,
 } from '@mywords/core';
-import { book, bookOutline, card, cardOutline, checkmark, close, add, searchOutline } from 'ionicons/icons';
+import { journal, journalOutline, checkmark, close, add, searchOutline } from 'ionicons/icons';
 import { StudyStore } from './study-store';
 
 type Tab = 'practice' | 'dictionary';
@@ -31,7 +31,7 @@ export class AppComponent {
   private readonly deleteDialog = viewChild<ElementRef<HTMLDialogElement>>('deleteDialog');
   private readonly screen = viewChild<ElementRef<HTMLElement>>('screen');
 
-  readonly icons = { book, bookOutline, card, cardOutline, checkmark, close, add, searchOutline };
+  readonly icons = { journal, journalOutline, checkmark, close, add, searchOutline };
   readonly tab = signal<Tab>('practice');
   readonly editor = signal<Editor | null>(null);
   readonly draft = signal<WordDraft>({ english: '', ukrainian: '' });
