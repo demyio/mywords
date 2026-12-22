@@ -1,10 +1,11 @@
 import CryptoKit
 import Foundation
+import OSLog
 import Security
 
 enum ChatGPTError: LocalizedError {
     case signInRequired, cancelled, timeout, busy, callback, identity, permission, storage, invalidInput
-    case network, revocation, response, service(Int)
+    case network, revocation, response, usageLimit, service(Int)
 
     var errorDescription: String? {
         switch self {
@@ -20,6 +21,7 @@ enum ChatGPTError: LocalizedError {
         case .network: return "Could not reach OpenAI. Try again."
         case .revocation: return "Disconnected on this device. To remove app access, check your ChatGPT settings."
         case .response: return "OpenAI did not return a complete translation."
+        case .usageLimit: return "You reached a ChatGPT usage limit. Try again later."
         case .service(let status): return "OpenAI could not complete the request (HTTP \(status))."
         }
     }
@@ -30,7 +32,8 @@ enum ChatGPTError: LocalizedError {
         case .cancelled: return "SIGN_IN_CANCELLED"
         case .invalidInput: return "INVALID_INPUT"
         case .revocation: return "REVOCATION_UNCONFIRMED"
-        case .service(429): return "USAGE_LIMIT"
+        case .usageLimit, .service(429): return "USAGE_LIMIT"
+        case .storage: return "CHATGPT_STORAGE_UNAVAILABLE"
         case .service(404): return "MODEL_UNAVAILABLE"
         default: return nil
         }
@@ -56,36 +59,76 @@ struct ChatGPTConnection: Codable {
 }
 
 enum ChatGPTKeychain {
-    private static let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "com.mywords.app.chatgpt",
-        kSecAttrAccount as String: "subscription-connection",
-    ]
+    private static let logger = Logger(subsystem: "com.mywords.app", category: "ChatGPT")
+    private static let connectionAccount = "subscription-connection"
+    private static let hostAccount = "installation-host-id"
 
     static func read() throws -> ChatGPTConnection? {
-        var request = query
-        request[kSecReturnData as String] = true
-        request[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data,
-              let connection = try? JSONDecoder().decode(ChatGPTConnection.self, from: data) else {
+        guard let data = try readData(account: connectionAccount) else { return nil }
+        guard let connection = try? JSONDecoder().decode(ChatGPTConnection.self, from: data) else {
             throw ChatGPTError.storage
         }
         return connection
     }
 
     static func write(_ connection: ChatGPTConnection) throws {
-        let data = try JSONEncoder().encode(connection)
+        try writeData(JSONEncoder().encode(connection), account: connectionAccount)
+    }
+
+    static func forgetConnection() throws {
+        let status = SecItemDelete(query(account: connectionAccount) as CFDictionary)
+        if status == errSecSuccess || status == errSecItemNotFound { return }
+        logger.error("Keychain connection deletion failed with status \(status, privacy: .public)")
+        throw ChatGPTError.storage
+    }
+
+    static func installationHostID() throws -> String {
+        if let data = try readData(account: hostAccount) {
+            guard let hostID = String(data: data, encoding: .utf8) else { throw ChatGPTError.storage }
+            return hostID
+        }
+        let previousKey = "chatgpt.installation-host-id"
+        let hostID = UserDefaults.standard.string(forKey: previousKey) ?? "urn:uuid:" + UUID().uuidString.lowercased()
+        try writeData(Data(hostID.utf8), account: hostAccount)
+        UserDefaults.standard.removeObject(forKey: previousKey)
+        return hostID
+    }
+
+    private static func query(account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.mywords.app.chatgpt",
+            kSecAttrAccount as String: account,
+        ]
+    }
+
+    private static func readData(account: String) throws -> Data? {
+        var request = query(account: account)
+        request[kSecReturnData as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data else {
+            logger.error("Keychain item read failed with status \(status, privacy: .public)")
+            throw ChatGPTError.storage
+        }
+        return data
+    }
+
+    private static func writeData(_ data: Data, account: String) throws {
+        var query = query(account: account)
         let attributes = [kSecValueData as String: data]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecSuccess { return }
         if status == errSecItemNotFound {
-            var item = query
-            item[kSecValueData as String] = data
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            if SecItemAdd(item as CFDictionary, nil) == errSecSuccess { return }
+            query[kSecValueData as String] = data
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            let insertion = SecItemAdd(query as CFDictionary, nil)
+            if insertion == errSecSuccess { return }
+            logger.error("Keychain item insertion failed with status \(insertion, privacy: .public)")
+        } else {
+            logger.error("Keychain item update failed with status \(status, privacy: .public)")
         }
         throw ChatGPTError.storage
     }
@@ -257,6 +300,16 @@ final class ChatGPTSubscription: NSObject, URLSessionTaskDelegate {
         catch { throw ChatGPTError.network }
         guard let http = response as? HTTPURLResponse else { throw ChatGPTError.network }
         if http.statusCode == 401 { throw ChatGPTError.signInRequired }
+        if (400..<500).contains(http.statusCode) {
+            var body = Data()
+            for try await byte in stream {
+                body.append(byte)
+                if body.count > 65_536 { break }
+            }
+            if let document = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+                try Self.checkUsageLimit(document)
+            }
+        }
         guard (200..<300).contains(http.statusCode) else { throw ChatGPTError.service(http.statusCode) }
 
         // The response can contain event framing even when advertised as JSON.
@@ -327,9 +380,9 @@ final class ChatGPTSubscription: NSObject, URLSessionTaskDelegate {
         let url = URL(string: Self.issuer + "/api/accounts/oauth/token")!
         let request = Self.form(url, fields)
         let (data, response) = try await perform(request)
-        if fields["grant_type"] == "refresh_token", response.statusCode == 400 || response.statusCode == 401,
+        if fields["grant_type"] == "refresh_token", (400..<500).contains(response.statusCode),
            let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let code = body["error"] as? String, ["invalid_grant", "invalid_client"].contains(code) {
+           let code = Self.errorCode(body), Self.terminalRefreshCodes.contains(code) {
             throw ChatGPTError.signInRequired
         }
         guard (200..<300).contains(response.statusCode) else { throw ChatGPTError.service(response.statusCode) }
@@ -337,6 +390,15 @@ final class ChatGPTSubscription: NSObject, URLSessionTaskDelegate {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         guard let tokens = try? decoder.decode(Tokens.self, from: data) else { throw ChatGPTError.identity }
         return tokens
+    }
+
+    private static let terminalRefreshCodes: Set<String> = [
+        "invalid_grant", "invalid_client", "invalid_refresh_token", "token_expired", "refresh_token_expired",
+        "refresh_token_invalidated", "refresh_token_reused",
+    ]
+
+    private static func errorCode(_ body: [String: Any]) -> String? {
+        (body["error"] as? [String: Any])?["code"] as? String ?? body["error"] as? String ?? body["code"] as? String
     }
 
     private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -430,6 +492,12 @@ final class ChatGPTSubscription: NSObject, URLSessionTaskDelegate {
         return Data([type, 0x80 | UInt8(length.count)]) + length + body
     }
 
+    private static func checkUsageLimit(_ body: [String: Any]) throws {
+        if errorCode(body) == "subscription_sharing_usage_limit_exceeded" {
+            throw ChatGPTError.usageLimit
+        }
+    }
+
     private struct ChatGPTResponse {
         var size = 0
         var formatIsJSON: Bool?
@@ -463,6 +531,7 @@ final class ChatGPTSubscription: NSObject, URLSessionTaskDelegate {
         mutating func finish() throws -> [String] {
             if formatIsJSON == true {
                 let body = try Self.object(json)
+                try ChatGPTSubscription.checkUsageLimit(body)
                 guard body["status"] as? String == "completed" else { throw ChatGPTError.response }
                 return try options(body)
             }
@@ -477,8 +546,12 @@ final class ChatGPTSubscription: NSObject, URLSessionTaskDelegate {
             guard raw != "[DONE]" else { throw ChatGPTError.response }
             let body = try Self.object(raw)
             try Self.validateSettings(body)
+            try ChatGPTSubscription.checkUsageLimit(body)
             let response = body["response"] as? [String: Any]
-            if let response { try Self.validateSettings(response) }
+            if let response {
+                try Self.validateSettings(response)
+                try ChatGPTSubscription.checkUsageLimit(response)
+            }
             switch body["type"] as? String {
             case "response.output_text.delta":
                 if let delta = body["delta"] as? String { deltas += delta }

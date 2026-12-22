@@ -40,7 +40,7 @@ final class MyWordsChatGPTPlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewContr
             guard signInCall == nil, !disconnecting, refresh == nil else { return reject(call, ChatGPTError.busy) }
             do {
                 let connection = try ChatGPTKeychain.read()
-                let hostID = installationHostID()
+                let hostID = try ChatGPTKeychain.installationHostID()
                 let listener = try ChatGPTCallbackListener()
                 signInCall = call
                 self.listener = listener
@@ -62,11 +62,9 @@ final class MyWordsChatGPTPlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewContr
             _ = await refresh?.result
             generation = UUID()
             do {
-                if var connection = try ChatGPTKeychain.read() {
-                    let previous = connection
-                    connection.credentials = nil
-                    try ChatGPTKeychain.write(connection)
-                    do { try await subscription.revoke(previous) }
+                if let connection = try ChatGPTKeychain.read() {
+                    try ChatGPTKeychain.forgetConnection()
+                    do { try await subscription.revoke(connection) }
                     catch { throw ChatGPTError.revocation }
                 }
                 call.resolve()
@@ -201,14 +199,6 @@ final class MyWordsChatGPTPlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewContr
         }
         refresh = renewal
         return try await renewal.value
-    }
-
-    private func installationHostID() -> String {
-        let key = "chatgpt.installation-host-id"
-        if let existing = UserDefaults.standard.string(forKey: key) { return existing }
-        let created = "urn:uuid:" + UUID().uuidString.lowercased()
-        UserDefaults.standard.set(created, forKey: key)
-        return created
     }
 
     private func reject(_ call: CAPPluginCall, _ error: Error) {
