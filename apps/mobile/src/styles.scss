@@ -1,0 +1,22 @@
+@use '@ionic/angular/css/core.css';
+@use '@fontsource-variable/inter/index.css';
+
+:root {
+  color-scheme: light;
+  --ion-font-family: 'Inter Variable', -apple-system, BlinkMacSystemFont, sans-serif;
+  --ion-background-color: #fff;
+  --ion-text-color: #111;
+}
+
+html, body {
+  margin: 0;
+  background: #fff;
+  color: #111;
+  font-family: var(--ion-font-family);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; }
+:focus-visible { outline: 2px solid #555; outline-offset: 3px; }

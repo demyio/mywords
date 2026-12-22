@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Web
+    runs-on: ubuntu-24.04
+    container:
+      # Match the Playwright version in package-lock.json when updating this image.
+      image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
+      options: --shm-size=1g
+    timeout-minutes: 20
+    outputs:
+      has-ios: ${{ steps.native-project.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for the iOS project
+        id: native-project
+        run: |
+          if [ -f apps/mobile/ios/App/App.xcodeproj/project.pbxproj ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Run unit and integration tests
+        run: npm test
+      - name: Build for production
+        run: npm run build
+      - name: Run browser tests
+        run: npm run test:e2e
+
+  ios:
+    name: iOS Simulator
+    needs: web
+    if: needs.web.outputs.has-ios == 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Sync the web build into the native app
+        run: npm run ios:sync
+      - name: Build for iOS Simulator
+        run: |
+          xcodebuild -project apps/mobile/ios/App/App.xcodeproj -scheme App \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
