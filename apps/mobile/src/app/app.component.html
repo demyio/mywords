@@ -14,9 +14,60 @@
           </div>
           <div class="field">
             <label for="ukrainian">Ukrainian</label>
-            <input id="ukrainian" placeholder="Translation" autocomplete="off"
-              autocapitalize="none" spellcheck="false" lang="uk" enterkeyhint="done"
-              [disabled]="busy()" [value]="draft().ukrainian" (input)="setDraft('ukrainian', $event)">
+            <div class="translation-row">
+              <input #ukrainianInput id="ukrainian" placeholder="Translation" autocomplete="off"
+                autocapitalize="none" spellcheck="false" lang="uk" enterkeyhint="done"
+                [disabled]="busy()" [value]="draft().ukrainian" (input)="setDraft('ukrainian', $event)">
+              <button type="button" class="translate-button" aria-label="Suggest translations with ChatGPT"
+                title="Suggest translations with ChatGPT" [disabled]="!canTranslate()"
+                [attr.aria-busy]="translationPhase() ? 'true' : null" (click)="suggestTranslations()">
+                @if (translationPhase()) {
+                  <span class="translation-spinner" aria-hidden="true"></span>
+                } @else {
+                  <ion-icon [icon]="icons.languageOutline" aria-hidden="true"></ion-icon>
+                }
+              </button>
+            </div>
+
+            <div role="status" class="translation-status">
+              @switch (translationPhase()) {
+                @case ('checking') { Checking ChatGPT connection… }
+                @case ('signing-in') { Waiting for ChatGPT sign-in… }
+                @case ('translating') { Finding Ukrainian translations… }
+                @default {
+                  @if (translationOptions().length) { Choose a translation }
+                }
+              }
+            </div>
+            @if (translationPhase() === 'signing-in' && !nativeChatGPT) {
+              <button type="button" class="text-button translation-link" (click)="clearTranslation()">Cancel sign-in</button>
+            }
+            @if (translationError(); as message) {
+              <p class="translation-error" role="alert">
+                {{ message }}
+                @if (usageLimitReached()) {
+                  <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">View ChatGPT usage</a>
+                }
+              </p>
+            }
+            @if (translationOptions().length) {
+              <ul class="translation-options" aria-label="Suggested Ukrainian translations">
+                @for (option of translationOptions(); track option) {
+                  <li><button type="button" lang="uk" [disabled]="busy()"
+                    (click)="selectTranslation(option)">{{ option }}</button></li>
+                }
+              </ul>
+            }
+            @if (chatGPTConnected() || canForgetChatGPT()) {
+              <button type="button" class="text-button translation-link"
+                [disabled]="disconnecting() || busy()" (click)="disconnectChatGPT()">
+                @if (canForgetChatGPT()) {
+                  {{ disconnecting() ? 'Forgetting…' : 'Forget ChatGPT account' }}
+                } @else {
+                  {{ disconnecting() ? 'Disconnecting…' : 'Disconnect ChatGPT' }}
+                }
+              </button>
+            }
           </div>
 
           @if (duplicate(); as word) {
@@ -168,6 +219,19 @@
       </nav>
     }
     <div class="toast" role="status" [class.visible]="toast()">{{ toast() }}</div>
+
+    <dialog #signInDialog aria-labelledby="sign-in-title" aria-describedby="sign-in-description"
+      (cancel)="$event.preventDefault(); closeSignIn()">
+      <h2 id="sign-in-title">Translate with ChatGPT</h2>
+      <div id="sign-in-description">
+        <p>MyWords sends the English word or phrase to OpenAI when you request suggestions. You can enter your own translation at any time.</p>
+        <p>Suggestions use Luna Medium through your ChatGPT Plus or Pro account and may count toward your ChatGPT usage limits.</p>
+      </div>
+      <div class="dialog-actions sign-in-actions">
+        <button type="button" class="action primary" (click)="continueWithChatGPT()">Continue with ChatGPT</button>
+        <button type="button" class="action secondary" autofocus (click)="closeSignIn()">Cancel</button>
+      </div>
+    </dialog>
 
     <dialog #deleteDialog aria-labelledby="delete-title" aria-describedby="delete-description"
       (cancel)="$event.preventDefault(); closeDelete()">

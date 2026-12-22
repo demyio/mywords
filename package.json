@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "workspaces": ["apps/*", "packages/*"],
   "scripts": {
-    "start": "npm run start -w @mywords/mobile",
+    "start": "node apps/local-server/start.mjs",
     "build": "npm run build -w @mywords/mobile",
-    "test": "vitest run",
+    "test": "vitest run && node --test experiments/chatgpt-translation/protocol.test.mjs apps/local-server/*.test.mjs",
     "test:e2e": "playwright test",
     "ios:sync": "npm run ios:sync -w @mywords/mobile"
   },
