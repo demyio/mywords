@@ -9,6 +9,13 @@ async function openAdd(page: Page) {
   await page.getByRole('button', { name: 'Add Word', exact: true }).click();
 }
 
+async function openSettings(page: Page) {
+  await page.getByRole('navigation').getByRole('button', { name: 'Dictionary' }).click();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused();
+  return page.getByRole('region', { name: 'ChatGPT' });
+}
+
 test('asks before signing in, suggests choices, and lets them be edited before saving', async ({ page, context }) => {
   let connected = false;
   let signInRequests = 0;
@@ -62,6 +69,7 @@ test('asks before signing in, suggests choices, and lets them be edited before s
   await page.getByRole('button', { name: 'керувати' }).click();
   await expect(ukrainian(page)).toHaveValue('керувати');
   await expect(page.getByRole('heading', { name: 'Add Word' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Disconnect ChatGPT' })).toHaveCount(0);
 
   await ukrainian(page).fill('керувати справою');
   await page.getByRole('button', { name: 'Save Word' }).click();
@@ -72,8 +80,16 @@ test('asks before signing in, suggests choices, and lets them be edited before s
   await expect(ukrainian(page)).toHaveValue('бігти');
   await expect(page.getByRole('heading', { name: 'Edit Word' })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Disconnect ChatGPT' }).click();
   await expect(page.getByRole('button', { name: 'Disconnect ChatGPT' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  const account = await openSettings(page);
+  await expect(account.getByRole('status')).toHaveText('Connected');
+  await account.getByRole('button', { name: 'Disconnect ChatGPT' }).click();
+  await expect(account.getByRole('status')).toContainText('Disconnected');
+  await expect(account.getByRole('button', { name: 'Disconnect ChatGPT' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Dictionary', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Settings' })).toBeFocused();
+  await page.getByRole('button', { name: 'Edit to run' }).click();
   await translate(page).click();
   await expect(dialog).toBeVisible();
 });
@@ -222,16 +238,25 @@ test('forgets the saved ChatGPT account after the session expires', async ({ pag
   });
 
   await openAdd(page);
-  await expect(page.getByRole('button', { name: 'Disconnect ChatGPT' })).toBeVisible();
   await english(page).fill('draft');
   await translate(page).click();
   await expect(page.getByRole('alert')).toContainText('sign in to ChatGPT again');
-  const forget = page.getByRole('button', { name: 'Forget ChatGPT account' });
+  await expect(page.getByRole('button', { name: 'Forget ChatGPT account' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  const account = await openSettings(page);
+  await expect(account.getByRole('status')).toContainText('ChatGPT account saved');
+  const forget = account.getByRole('button', { name: 'Forget ChatGPT account' });
   const disconnected = page.waitForResponse(response => response.url().endsWith('/api/chatgpt/disconnect'));
   await forget.click();
   expect((await disconnected).status()).toBe(204);
+  await expect(account.getByRole('status')).toContainText('Disconnected');
   await expect(forget).toHaveCount(0);
-  await expect(english(page)).toHaveValue('draft');
+
+  await page.getByRole('button', { name: 'Dictionary', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'No words yet' })).toBeVisible();
+  await page.getByRole('button', { name: 'Add Word', exact: true }).click();
+  await english(page).fill('draft');
   await translate(page).click();
   await expect(page.getByRole('dialog', { name: 'Translate with ChatGPT' })).toBeVisible();
 });
@@ -256,5 +281,50 @@ test('shows the saved account action after a failed sign-in', async ({ page, con
   await translate(page).click();
   await page.getByRole('button', { name: 'Continue with ChatGPT' }).click();
   await expect(page.getByRole('alert')).toContainText('Couldn’t sign in to ChatGPT');
-  await expect(forget).toBeVisible();
+  await expect(forget).toHaveCount(0);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  const account = await openSettings(page);
+  await expect(account.getByRole('button', { name: 'Forget ChatGPT account' })).toBeVisible();
+});
+
+test('retries account status and reports disconnect errors in Settings', async ({ page }) => {
+  let statusAvailable = false;
+  let connected = true;
+  let disconnectAttempts = 0;
+  let finishDisconnect = () => {};
+  const pendingDisconnect = new Promise<void>(resolve => { finishDisconnect = resolve; });
+  await page.route('**/api/chatgpt/status', route => statusAvailable
+    ? route.fulfill({ json: { connected } })
+    : route.fulfill({ status: 503, json: { code: 'SERVICE_UNAVAILABLE' } }));
+  await page.route('**/api/chatgpt/disconnect', async route => {
+    disconnectAttempts += 1;
+    if (disconnectAttempts === 1) {
+      return route.fulfill({ status: 503, json: { code: 'SERVICE_UNAVAILABLE' } });
+    }
+    await pendingDisconnect;
+    connected = false;
+    return route.fulfill({ status: 502, json: { code: 'REVOCATION_UNCONFIRMED' } });
+  });
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto('/');
+  const account = await openSettings(page);
+  await expect(account.getByRole('status')).toContainText('Couldn’t check the ChatGPT connection');
+  await expect(account.getByRole('button', { name: 'Disconnect ChatGPT' })).toHaveCount(0);
+
+  statusAvailable = true;
+  await account.getByRole('button', { name: 'Retry' }).click();
+  await expect(account.getByRole('status')).toHaveText('Connected');
+  const disconnect = account.getByRole('button', { name: 'Disconnect ChatGPT' });
+  await disconnect.click();
+  await expect(account.getByRole('alert')).toContainText('Couldn’t confirm that ChatGPT disconnected');
+  await disconnect.click();
+  const back = page.getByRole('button', { name: 'Dictionary', exact: true });
+  await expect(back).toBeDisabled();
+  await expect(account.getByRole('status')).toHaveText('Disconnecting…');
+  finishDisconnect();
+  await expect(account.getByRole('status')).toContainText('Disconnected');
+  await expect(account.getByRole('alert')).toContainText('ChatGPT could not confirm that access was revoked');
+  await expect(disconnect).toHaveCount(0);
+  await expect(back).toBeEnabled();
 });
