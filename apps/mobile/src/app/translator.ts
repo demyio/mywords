@@ -44,7 +44,6 @@ export class TranslatorError extends Error {
 }
 
 export async function translate(text: string, access: string, signal: AbortSignal): Promise<string[]> {
-  if (!translatorUrl) throw new TranslatorError(503);
   const response = await fetch(translatorUrl, {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
