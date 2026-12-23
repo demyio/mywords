@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import worker, { DailyQuota } from './worker.mjs';
 
 const TOKEN = 'mywords-translator-dummy-token-for-test-only';
+const SHORTCUT_TOKEN = '01'.repeat(32);
 const KEY = 'dummy-microsoft-key';
 const ALLOWED_ORIGINS = [
   'https://demyio.github.io',
@@ -13,7 +14,7 @@ const ALLOWED_ORIGINS = [
 ];
 const ORIGIN = ALLOWED_ORIGINS[0];
 
-function quotaBinding(t) {
+function quotaBinding(t, objectName = 'global') {
   const database = new DatabaseSync(':memory:');
   t.after(() => database.close());
   const sql = {
@@ -23,17 +24,47 @@ function quotaBinding(t) {
     },
   };
 
-  const quota = new DailyQuota({ storage: { sql } });
+  let alarmAt = null;
+  const quota = new DailyQuota({
+    storage: { sql, setAlarm: async (time) => { alarmAt = time; } },
+  });
   return {
     database,
+    alarmAt: () => alarmAt,
+    async runAlarm() {
+      alarmAt = null;
+      await quota.alarm();
+    },
     binding: {
       idFromName(name) {
-        assert.equal(name, 'global');
+        assert.equal(name, objectName);
         return name;
       },
       get() {
         return { fetch: async (url, init) => quota.fetch(new Request(url, init)) };
       },
+    },
+  };
+}
+
+function quickAddApp(t, overrides = {}) {
+  const { binding, ...storage } = quotaBinding(t, 'quick-add');
+  const env = { ACCESS_TOKEN: TOKEN, QUICK_ADD_TOKEN: SHORTCUT_TOKEN, DAILY_QUOTA: binding, ...overrides };
+  return {
+    ...storage,
+    send(method, { id, body, headers } = {}) {
+      const url = new URL('https://worker.test/quick-add');
+      if (id !== undefined) url.searchParams.set('id', id);
+      return worker.fetch(new Request(url, {
+        method,
+        headers: {
+          Authorization: 'Bearer ' + (method === 'POST' ? SHORTCUT_TOKEN : TOKEN),
+          ...(method !== 'POST' ? { Origin: ORIGIN } : {}),
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          ...headers,
+        },
+        body,
+      }), env);
     },
   };
 }
@@ -186,4 +217,126 @@ test('enforces a global 100-request quota and resets at midnight UTC', async (t)
   assert.equal((await send(lookup('word'))).status, 200);
   assert.equal(database.prepare('SELECT count FROM daily_quota').get().count, 1);
   assert.equal(requests.length, 101);
+});
+
+test('queues JSON and plain UTF-8 selections in FIFO order until acknowledged', async (t) => {
+  const { send } = quickAddApp(t);
+  assert.equal((await send('GET')).status, 204);
+  const first = await send('POST', { body: JSON.stringify({ text: '  good morning  ' }) });
+  assert.equal(first.status, 200);
+  assert.equal(await first.text(), 'Open MyWords');
+  assert.match(first.headers.get('Content-Type'), /^text\/plain;\s*charset=utf-8$/i);
+  assert.equal(first.headers.get('Cache-Control'), 'no-store');
+  assert.equal((await send('POST', {
+    body: '  добрий день 🦉  ',
+    headers: { 'Content-Type': 'text/plain; charset=UTF-8' },
+  })).status, 200);
+
+  const peek = await send('GET');
+  assert.equal(peek.headers.get('Access-Control-Allow-Origin'), ORIGIN);
+  assert.equal(peek.headers.get('Cache-Control'), 'no-store');
+  const queued = await peek.json();
+  assert.equal(queued.text, 'good morning');
+  assert.deepEqual(await (await send('GET')).json(), queued);
+  assert.equal((await send('DELETE', { id: queued.id })).status, 204);
+  const second = await (await send('GET')).json();
+  assert.equal(second.text, 'добрий день 🦉');
+  assert.notEqual(second.id, queued.id);
+  assert.equal((await send('DELETE', { id: queued.id })).status, 204);
+  assert.deepEqual(await (await send('GET')).json(), second);
+  assert.equal((await send('DELETE', { id: second.id })).status, 204);
+  assert.equal((await send('GET')).status, 204);
+});
+
+test('separates shortcut and app credentials and supports authenticated app CORS', async (t) => {
+  const { send, database } = quickAddApp(t);
+  const unauthenticated = await send('POST', {
+    body: '{"text":"word"}', headers: { Authorization: 'Bearer ' + TOKEN },
+  });
+  assert.equal(unauthenticated.status, 401);
+  assert.equal(unauthenticated.headers.get('WWW-Authenticate'), 'Bearer');
+  assert.equal(await unauthenticated.text(), 'Unauthorized');
+  for (const method of ['GET', 'DELETE']) {
+    assert.equal((await send(method, { headers: { Authorization: 'Bearer ' + SHORTCUT_TOKEN } })).status, 401);
+    const preflight = await send('OPTIONS', {
+      headers: {
+        'Access-Control-Request-Method': method,
+        'Access-Control-Request-Headers': 'authorization',
+      },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), ORIGIN);
+    assert.ok(preflight.headers.get('Access-Control-Allow-Methods').split(', ').includes(method));
+  }
+  assert.equal((await send('GET', { headers: { Origin: 'https://invalid.test' } })).status, 403);
+  assert.equal((await send('DELETE', { id: 'missing' })).status, 400);
+  assert.equal(database.prepare('SELECT COUNT(*) AS n FROM quick_add').get().n, 0);
+
+  for (const overrides of [{ QUICK_ADD_TOKEN: undefined }, { ACCESS_TOKEN: SHORTCUT_TOKEN }]) {
+    const unavailable = await quickAddApp(t, overrides).send('POST', { body: '{"text":"word"}' });
+    assert.equal(unavailable.status, 503);
+    assert.equal(await unavailable.text(), 'Quick Add unavailable');
+  }
+  const sharedCredentials = quickAddApp(t, { ACCESS_TOKEN: SHORTCUT_TOKEN });
+  assert.equal((await sharedCredentials.send('GET', {
+    headers: { Authorization: 'Bearer ' + SHORTCUT_TOKEN },
+  })).status, 503);
+});
+
+test('rejects unsupported, oversized, or invalid selection bodies', async (t) => {
+  const { send } = quickAddApp(t);
+  const plain = { 'Content-Type': 'text/plain' };
+  assert.equal((await send('POST', { body: 'word', headers: { 'Content-Type': 'text/html' } })).status, 415);
+  for (const body of ['{', '{}', '{"text":1}', '{"text":"\\ud800"}']) {
+    assert.equal((await send('POST', { body })).status, 400);
+  }
+  for (const body of ['   ', 'a' + '🦉'.repeat(200), ' '.repeat(4097) + 'word', new Uint8Array([0xff])]) {
+    assert.equal((await send('POST', { body, headers: plain })).status, 400);
+  }
+  const punctuation = await send('POST', { body: '… 🤔 !', headers: plain });
+  assert.equal(punctuation.status, 400);
+  assert.equal(await punctuation.text(), 'Select text with at least one letter or number');
+  assert.equal((await send('GET')).status, 204);
+  assert.equal((await send('POST', { body: 'a' + '🦉'.repeat(199), headers: plain })).status, 200);
+  assert.equal((await send('POST', { body: '١٢٣', headers: plain })).status, 200);
+});
+
+test('caps concurrent submissions and treats a pending duplicate as an idempotent retry', async (t) => {
+  const { send, database } = quickAddApp(t);
+  const submit = (text) => send('POST', { body: JSON.stringify({ text }) });
+  const responses = await Promise.all(Array.from({ length: 12 }, (_, index) => submit('word ' + index)));
+  assert.equal(responses.filter(({ status }) => status === 200).length, 10);
+  assert.equal(responses.filter(({ status }) => status === 429).length, 2);
+  const first = await (await send('GET')).json();
+  const duplicate = await submit(' ' + first.text + ' ');
+  assert.equal(duplicate.status, 200);
+  assert.deepEqual(await (await send('GET')).json(), first);
+  assert.equal(database.prepare('SELECT COUNT(*) AS n FROM quick_add').get().n, 10);
+  await send('DELETE', { id: first.id });
+  assert.equal((await submit('new word')).status, 200);
+});
+
+test('expires items after ten minutes with or without a foreground request', async (t) => {
+  const start = Date.parse('2026-01-01T00:00:00Z');
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  const { send, database, alarmAt, runAlarm } = quickAddApp(t);
+  const submit = (text) => send('POST', { body: JSON.stringify({ text }) });
+  await submit('first');
+  assert.equal(alarmAt(), start + 600_000);
+  now += 30_000;
+  await submit('first');
+  await submit('second');
+  assert.equal(alarmAt(), start + 600_000);
+
+  now = start + 600_000;
+  assert.equal((await (await send('GET')).json()).text, 'second');
+  await runAlarm();
+  assert.equal(database.prepare('SELECT COUNT(*) AS n FROM quick_add').get().n, 1);
+  assert.equal(alarmAt(), start + 630_000);
+  now = alarmAt();
+  await runAlarm();
+  assert.equal(database.prepare('SELECT COUNT(*) AS n FROM quick_add').get().n, 0);
+  assert.equal(alarmAt(), null);
+  assert.equal((await send('GET')).status, 204);
 });
