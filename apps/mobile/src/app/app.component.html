@@ -1,6 +1,28 @@
 <ion-app>
   <div class="app-shell">
     <main #screen class="screen" [class.editor-screen]="editor()">
+      @if (!editor()) {
+        <header class="tab-heading">
+          <h1>{{ tab() === 'practice' ? 'Practice' : 'Dictionary' }}</h1>
+          <button type="button" class="paste-button" [disabled]="!loaded() || busy() || readingClipboard()"
+            (click)="pasteWord()">
+            <ion-icon [icon]="icons.clipboardOutline" aria-hidden="true"></ion-icon>
+            Paste
+          </button>
+          @if (tab() === 'dictionary' && loaded() && words().length) {
+            <p aria-live="polite">
+              @if (query().trim()) {
+                {{ filteredWords().length }} {{ filteredWords().length === 1 ? 'result' : 'results' }}
+              } @else {
+                {{ words().length }} {{ words().length === 1 ? 'word' : 'words' }}
+              }
+            </p>
+          }
+        </header>
+        @if (clipboardMessage(); as message) {
+          <p class="paste-help" role="status">{{ message }}</p>
+        }
+      }
       @if (editor(); as form) {
         <button type="button" class="cancel" [disabled]="busy()" (click)="cancelEditor()">Cancel</button>
         <header class="editor-heading">
@@ -18,7 +40,13 @@
             <label for="english">English</label>
             <input #englishInput id="english" placeholder="Word or phrase" autocomplete="off"
               autocapitalize="none" spellcheck="false" lang="en" enterkeyhint="next"
-              [disabled]="busy()" [value]="draft().english" (input)="setDraft('english', $event)">
+              [disabled]="busy()" [value]="draft().english" [attr.aria-describedby]="nativePaste() ? 'paste-help' : null"
+              (input)="setDraft('english', $event)" (paste)="handleNativePaste($event)">
+            @if (nativePaste()) {
+              <p id="paste-help" class="paste-help" role="status">
+                {{ clipboardMessage() || 'Touch and hold the English field, then choose Paste.' }}
+              </p>
+            }
           </div>
           <div class="field">
             <label for="ukrainian">Ukrainian</label>
@@ -78,7 +106,6 @@
           }
         </div>
       } @else if (tab() === 'practice') {
-        <h1>Practice</h1>
         @if (loaded()) {
           @if (current(); as word) {
             <div class="practice">
@@ -124,18 +151,6 @@
           }
         }
       } @else {
-        <header class="dictionary-heading">
-          <h1>Dictionary</h1>
-          @if (loaded() && words().length) {
-            <p aria-live="polite">
-              @if (query().trim()) {
-                {{ filteredWords().length }} {{ filteredWords().length === 1 ? 'result' : 'results' }}
-              } @else {
-                {{ words().length }} {{ words().length === 1 ? 'word' : 'words' }}
-              }
-            </p>
-          }
-        </header>
         @if (loaded()) {
           @if (words().length) {
             <div class="search">

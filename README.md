@@ -30,7 +30,7 @@ npx wrangler secret put TRANSLATOR_KEY --config apps/translator/wrangler.jsonc
 npx wrangler secret put ACCESS_TOKEN --config apps/translator/wrangler.jsonc
 ```
 
-Set the deployed Worker URL, including `/translate`, in `apps/mobile/src/app/translator-url.ts` before building the app. If the app uses a different hosting origin, update the allowed origins in `apps/translator/worker.mjs` before deploying the Worker. Share only the access code with MyWords users.
+Set the deployed Worker URL, including `/translate`, in `apps/mobile/src/app/translator-url.ts` before building the app. If the app uses a different hosting origin, update the allowed origins in `apps/translator/worker.mjs` before deploying the Worker. Keep the translation access code private. Anyone with it can read or dismiss queued selections. If you previously shared it, rotate it before enabling Quick Add.
 
 ## Checks
 
@@ -83,3 +83,25 @@ After building, run `npx playwright test -c pwa-tests/playwright.config.ts` to v
 ## Upgrading from the earlier ChatGPT build
 
 If you connected ChatGPT in an earlier build, disconnect it in that build before upgrading or revoke MyWords in [ChatGPT settings](https://chatgpt.com/settings). Switching translators does not revoke previous grants. This version does not access older credentials in the local server’s session file or the iOS Keychain.
+
+## Quick Add on iPhone
+
+For copied text, open MyWords and tap **Paste**. If iOS asks for clipboard access, choose **Allow Paste**. You can always paste directly into English. MyWords never checks your clipboard in the background. With translation access and internet connectivity, Quick Add requests suggestions automatically for new entries. Only paste text you want to send to Microsoft. Review the translation and tap **Save Word** to save.
+
+For selected text, choose **Share → Add to MyWords** in an app that shares plain text. Open the existing MyWords Home Screen icon within ten minutes. Set up translation access in that installed app first. A regular Safari tab uses separate storage. Quick Add does not open a new tab or save a card automatically.
+
+The shortcut sends the selection to the private Worker. The queue holds up to ten distinct entries of up to 200 characters each. They expire after ten minutes and are removed on acknowledgement. The shortcut has a separate write-only credential. Keep the signed file private. Microsoft receives the English text when MyWords asks for translation suggestions.
+
+### Create a personal shortcut
+
+Generate a unique 32-byte hexadecimal secret for this installation and set the Worker secret `QUICK_ADD_TOKEN` to the same value. Never reuse either Translator credential. On a Mac signed in to iCloud, run the following from the repository root with a private file containing the new secret.
+
+```sh
+umask 077
+work=$(mktemp -d)
+python3 tools/quick-add.py "$work/input.shortcut" < "$HOME/.config/mywords/quick-add-token.txt"
+shortcuts sign --mode people-who-know-me -i "$work/input.shortcut" -o "$work/Add to MyWords.shortcut"
+open "$work/Add to MyWords.shortcut"
+```
+
+Confirm **Add Shortcut** and sync Shortcuts with the iPhone via iCloud. If you change the Worker hostname, update it in the shortcut generator and the mobile configuration. Rotating the write-only secret invalidates older shortcuts.

@@ -3,20 +3,23 @@ import {
 } from '@angular/core';
 import { IonApp, IonIcon } from '@ionic/angular/standalone';
 import {
-  dictionaryWords, deleteWord, emptyStudy, grade, reviewAgain, saveWord, startDuePractice,
+  dictionaryWords, deleteWord, emptyStudy, englishKey, grade, reviewAgain, saveWord, startDuePractice,
   type SaveResult, type StudyState, type Word, type WordDraft,
 } from '@mywords/core';
 import {
-  add, checkmark, close, journal, journalOutline, languageOutline, searchOutline, settingsOutline,
+  add, checkmark, clipboardOutline, close, journal, journalOutline, languageOutline, searchOutline, settingsOutline,
 } from 'ionicons/icons';
 import {
   consumeTranslatorAccessLink, isTranslatorAccessCode, loadTranslatorAccess, saveTranslatorAccess, translate,
   TranslatorError,
 } from './translator';
 import { StudyStore } from './study-store';
+import { acknowledgeQuickAdd, loadQuickAdd, quickAddText } from './quick-add';
 
 type Tab = 'practice' | 'dictionary';
 type Editor = { word?: Word; returnTab: Tab };
+const quickAddLimit = 200;
+const clipboardLengthMessage = 'Copy a word or phrase of 200 characters or fewer.';
 
 function sameWord(expected: Word, actual?: Word): boolean {
   return expected.english === actual?.english && expected.ukrainian === actual.ukrainian;
@@ -42,17 +45,24 @@ export class AppComponent {
   private readonly translateButton = viewChild<ElementRef<HTMLButtonElement>>('translateButton');
   private readonly ukrainianInput = viewChild<ElementRef<HTMLInputElement>>('ukrainianInput');
   private translationTask?: AbortController;
+  private quickAddTask?: AbortController;
+  private quickAddChecked = false;
+  private quickAddWaiting = false;
+  private lastImportedId?: string;
   private readonly screen = viewChild<ElementRef<HTMLElement>>('screen');
   private readonly translatorAccess = signal(consumeTranslatorAccessLink() ?? loadTranslatorAccess());
 
   readonly icons = {
-    add, checkmark, close, journal, journalOutline, languageOutline, searchOutline, settingsOutline,
+    add, checkmark, clipboardOutline, close, journal, journalOutline, languageOutline, searchOutline, settingsOutline,
   };
   readonly hasTranslatorAccess = computed(() => !!this.translatorAccess());
   readonly accessError = signal('');
   readonly translating = signal(false);
   readonly translationOptions = signal<string[]>([]);
   readonly translationError = signal('');
+  readonly readingClipboard = signal(false);
+  readonly clipboardMessage = signal('');
+  readonly nativePaste = signal(false);
 
   readonly tab = signal<Tab>('practice');
   readonly editor = signal<Editor | null>(null);
@@ -76,7 +86,7 @@ export class AppComponent {
   });
   readonly cardNumber = computed(() => (this.session()?.completed.length ?? 0) + 1);
   readonly canSave = computed(() =>
-    !!this.draft().english.trim() && !!this.draft().ukrainian.trim() && !this.busy());
+    !!this.draft().english.trim() && !!this.draft().ukrainian.trim() && !this.busy() && !this.duplicate());
 
   readonly canTranslate = computed(() =>
     !!this.draft().english.trim() && !this.busy() && !this.translating());
@@ -93,19 +103,34 @@ export class AppComponent {
         this.setTranslatorAccess(access);
       }
     };
+    const checkQuickAdd = () => { void this.checkQuickAdd(); };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        this.quickAddChecked = false;
+        this.quickAddTask?.abort();
+      } else {
+        checkQuickAdd();
+      }
+    };
     window.addEventListener('focus', refresh);
     window.addEventListener('hashchange', importAccess);
+    window.addEventListener('pageshow', checkQuickAdd);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     inject(DestroyRef).onDestroy(() => {
       clearInterval(refreshTimer);
       clearTimeout(this.toastTimer);
       window.removeEventListener('focus', refresh);
       window.removeEventListener('hashchange', importAccess);
+      window.removeEventListener('pageshow', checkQuickAdd);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      this.quickAddTask?.abort();
       this.clearTranslation();
     });
     this.refresh();
   }
 
   selectTab(tab: Tab): void {
+    this.clipboardMessage.set('');
     this.tab.set(tab);
     this.scrollToTop();
     if (tab === 'practice' && !this.error()) this.refresh();
@@ -144,6 +169,8 @@ export class AppComponent {
   openEditor(word?: Word): void {
     if (!this.loaded() || this.busy()) return;
     this.clearTranslation();
+    this.clipboardMessage.set('');
+    this.nativePaste.set(false);
     this.editor.set({ word, returnTab: this.editor()?.returnTab ?? this.tab() });
     this.draft.set({ english: word?.english ?? '', ukrainian: word?.ukrainian ?? '' });
     this.duplicate.set(null);
@@ -161,18 +188,123 @@ export class AppComponent {
     this.error.set('');
     this.retryAction = undefined;
     this.selectTab(editor.returnTab);
+    this.continueQuickAdd();
   }
 
   setDraft(field: keyof WordDraft, event: Event): void {
+    if (field === 'english') {
+      this.nativePaste.set(false);
+      this.clipboardMessage.set('');
+    }
     this.updateDraft(field, (event.target as HTMLInputElement).value);
   }
 
   private updateDraft(field: keyof WordDraft, value: string): void {
     this.clearTranslation();
     this.draft.update(draft => ({ ...draft, [field]: value }));
-    this.duplicate.set(null);
+    if (field === 'english') this.duplicate.set(null);
     this.error.set('');
     this.retryAction = undefined;
+  }
+
+  async pasteWord(): Promise<void> {
+    if (!this.canOpenQuickAdd()) return;
+    this.clipboardMessage.set('');
+    this.readingClipboard.set(true);
+    const originalTab = this.tab();
+    let text: string | undefined;
+    try {
+      text = quickAddText(await navigator.clipboard.readText());
+    } catch {
+      // Safari or browser policy can require the native Paste menu instead.
+    } finally {
+      this.readingClipboard.set(false);
+    }
+    if (!this.canOpenQuickAdd() || this.tab() !== originalTab) return;
+    if (text === undefined) {
+      this.openEditor();
+      this.nativePaste.set(true);
+      afterNextRender(() => this.englishInput()?.nativeElement.focus(), { injector: this.injector });
+    } else if (text) {
+      if (Array.from(text).length > quickAddLimit) {
+        this.clipboardMessage.set(clipboardLengthMessage);
+      } else {
+        this.openEditor();
+        this.fillQuickAdd(text);
+      }
+    } else {
+      this.clipboardMessage.set('Copy a word or phrase, then tap Paste.');
+    }
+    this.continueQuickAdd();
+  }
+
+  handleNativePaste(event: ClipboardEvent): void {
+    if (!this.nativePaste() || !event.clipboardData) return;
+    event.preventDefault();
+    const text = quickAddText(event.clipboardData.getData('text/plain'));
+    if (Array.from(text).length > quickAddLimit) this.clipboardMessage.set(clipboardLengthMessage);
+    else if (text) this.fillQuickAdd(text);
+  }
+
+  private canOpenQuickAdd(): boolean {
+    return this.loaded() && !this.busy() && !this.editor() && !this.readingClipboard() &&
+      !this.accessDialog()?.nativeElement.open;
+  }
+
+  private fillQuickAdd(text: string): void {
+    this.nativePaste.set(false);
+    this.clipboardMessage.set('');
+    this.updateDraft('english', text);
+    const key = englishKey(text);
+    const existing = this.words().find(word => englishKey(word.english) === key);
+    if (existing) this.duplicate.set(existing);
+    else if (this.translatorAccess() && navigator.onLine) void this.suggestTranslations();
+  }
+
+  private async checkQuickAdd(): Promise<void> {
+    const access = this.translatorAccess();
+    if (this.quickAddChecked || this.quickAddTask || !access || !navigator.onLine || !this.loaded() || this.busy() ||
+        document.visibilityState !== 'visible' ||
+        !(window.matchMedia('(display-mode: standalone)').matches ||
+          (navigator as Navigator & { standalone?: boolean }).standalone === true)) return;
+
+    this.quickAddChecked = true;
+    this.quickAddWaiting = false;
+    const task = new AbortController();
+    this.quickAddTask = task;
+    try {
+      const item = await loadQuickAdd(access, task.signal);
+      if (!item || task.signal.aborted || access !== this.translatorAccess()) return;
+      if (item.id !== this.lastImportedId) {
+        if (!this.canOpenQuickAdd()) {
+          this.quickAddWaiting = true;
+          return;
+        }
+        const text = quickAddText(item.text);
+        if (text && Array.from(text).length <= quickAddLimit) {
+          this.openEditor();
+          this.fillQuickAdd(text);
+        }
+        this.lastImportedId = item.id;
+      }
+      if (await acknowledgeQuickAdd(item.id, access) && this.lastImportedId === item.id) {
+        this.lastImportedId = undefined;
+        this.quickAddWaiting = true;
+      }
+    } catch {
+      // A pending share remains available on the next launch or resume.
+    } finally {
+      this.quickAddTask = undefined;
+      this.continueQuickAdd();
+      if (task.signal.aborted) void this.checkQuickAdd();
+    }
+  }
+
+  private continueQuickAdd(): void {
+    if (!this.quickAddWaiting || this.quickAddTask || !this.canOpenQuickAdd()) return;
+    this.quickAddWaiting = false;
+    this.quickAddChecked = false;
+    void this.checkQuickAdd();
   }
 
   async suggestTranslations(): Promise<void> {
@@ -371,6 +503,8 @@ export class AppComponent {
       this.retryAction = () => { void this.run(action); };
     } finally {
       this.busy.set(false);
+      this.continueQuickAdd();
+      void this.checkQuickAdd();
     }
   }
 
