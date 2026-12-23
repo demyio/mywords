@@ -102,7 +102,7 @@ h2 { font-size: 24px; font-weight: 800; letter-spacing: -.55px; }
   margin-top: clamp(48px, calc(100dvh - 659px), 184px);
   text-align: center;
 }
-.empty p, .card-count, .dictionary-heading p { color: var(--muted); font-weight: 500; font-size: 14px; }
+.empty p, .card-count, .tab-heading p { color: var(--muted); font-weight: 500; font-size: 14px; }
 .empty .action { max-width: 280px; margin-top: 18px; }
 .search + .empty { margin-top: clamp(38px, calc(100dvh - 723px), 124px); }
 
@@ -147,13 +147,28 @@ h2 { font-size: 24px; font-weight: 800; letter-spacing: -.55px; }
 }
 .complete-icon ion-icon { font-size: 30px; }
 
-.editor-heading {
+.editor-heading, .tab-heading {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   column-gap: 12px;
 }
-.dictionary-heading p { margin-top: 4px; }
+.tab-heading p { margin-top: 4px; }
+.paste-button {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 12px;
+  padding: 0 12px;
+  background: var(--surface);
+  font-size: 14px;
+  font-weight: 600;
+}
+.paste-button:disabled { color: var(--muted); }
+.paste-button ion-icon { font-size: 17px; }
+.paste-help { margin-top: 8px; color: var(--muted); font-size: 14px; line-height: 1.4; }
 .settings-button {
   display: grid;
   width: 44px;
