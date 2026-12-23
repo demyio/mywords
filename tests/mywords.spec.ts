@@ -168,24 +168,3 @@ test('Review Again preserves newly scheduled practice from another tab', async (
   await page.getByRole('button', { name: 'Got It' }).click();
   await expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible();
 });
-
-test('restores a private backup into an empty dictionary and keeps progress', async ({ page }) => {
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Dictionary' }).click();
-  await page.getByRole('button', { name: 'Settings' }).click();
-  const field = page.getByLabel('Backup text');
-  const restore = page.getByRole('button', { name: 'Restore backup' });
-  await field.fill('invalid');
-  await restore.click();
-  await expect(page.getByText(/Paste a valid MyWords/)).toBeVisible();
-  const data = { mywords: 1, words: [{ id: 'a', english: 'hello', ukrainian: 'привіт',
-    level: 2, createdAt: 1000, dueAt: Date.now() + 86400000 }], session: null };
-  await field.fill(JSON.stringify(data));
-  await restore.click();
-  await expect(page.getByText('Backup restored.')).toBeVisible();
-  await expect(restore).toHaveCount(0);
-  expect(JSON.parse(await field.inputValue())).toEqual(data);
-  await page.reload();
-  await page.getByRole('button', { name: 'Dictionary' }).click();
-  await expect(page.getByText('привіт')).toBeVisible();
-});
