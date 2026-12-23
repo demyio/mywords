@@ -20,6 +20,11 @@
           },
           "configurations": {
             "production": { "outputHashing": "all" },
+            "pwa": {
+              "baseHref": "/mywords/",
+              "outputPath": "dist-pwa",
+              "assets": [{ "glob": "**/*", "input": "src/pwa/assets", "output": "/" }]
+            },
             "development": { "optimization": false, "sourceMap": true }
           },
           "defaultConfiguration": "production"
@@ -27,8 +32,7 @@
         "serve": {
           "builder": "@angular/build:dev-server",
           "options": {
-            "buildTarget": "mobile:build:development",
-            "proxyConfig": "proxy.conf.cjs"
+            "buildTarget": "mobile:build:development"
           }
         }
       }

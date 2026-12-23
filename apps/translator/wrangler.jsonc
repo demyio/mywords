@@ -1,0 +1,13 @@
+{
+  "name": "mywords-translator",
+  "main": "worker.mjs",
+  "compatibility_date": "2025-04-07",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "durable_objects": {
+    "bindings": [{ "name": "DAILY_QUOTA", "class_name": "DailyQuota" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DailyQuota"] }]
+}

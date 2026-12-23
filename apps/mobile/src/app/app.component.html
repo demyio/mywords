@@ -1,14 +1,22 @@
 <ion-app>
   <div class="app-shell">
-    <main #screen class="screen" [class.editor-screen]="editor()" [class.settings-screen]="settingsOpen()">
+    <main #screen class="screen" [class.editor-screen]="editor()">
       @if (editor(); as form) {
         <button type="button" class="cancel" [disabled]="busy()" (click)="cancelEditor()">Cancel</button>
-        <h1>{{ form.word ? 'Edit Word' : 'Add Word' }}</h1>
+        <header class="editor-heading">
+          <h1>{{ form.word ? 'Edit Word' : 'Add Word' }}</h1>
+          @if (!hasTranslatorAccess()) {
+            <button type="button" class="settings-button" aria-label="Settings" title="Translation settings"
+              (click)="openTranslatorSettings()">
+              <ion-icon [icon]="icons.settingsOutline" aria-hidden="true"></ion-icon>
+            </button>
+          }
+        </header>
 
         <form id="word-form" (submit)="$event.preventDefault(); save()">
           <div class="field">
             <label for="english">English</label>
-            <input id="english" placeholder="Word or phrase" autocomplete="off"
+            <input #englishInput id="english" placeholder="Word or phrase" autocomplete="off"
               autocapitalize="none" spellcheck="false" lang="en" enterkeyhint="next"
               [disabled]="busy()" [value]="draft().english" (input)="setDraft('english', $event)">
           </div>
@@ -18,10 +26,10 @@
               <input #ukrainianInput id="ukrainian" placeholder="Translation" autocomplete="off"
                 autocapitalize="none" spellcheck="false" lang="uk" enterkeyhint="done"
                 [disabled]="busy()" [value]="draft().ukrainian" (input)="setDraft('ukrainian', $event)">
-              <button type="button" class="translate-button" aria-label="Suggest translations with ChatGPT"
-                title="Suggest translations with ChatGPT" [disabled]="!canTranslate()"
-                [attr.aria-busy]="translationPhase() ? 'true' : null" (click)="suggestTranslations()">
-                @if (translationPhase()) {
+              <button #translateButton type="button" class="translate-button" aria-label="Suggest translations"
+                title="Suggest translations" [disabled]="!canTranslate()"
+                [attr.aria-busy]="translating() ? 'true' : null" (click)="suggestTranslations()">
+                @if (translating()) {
                   <span class="translation-spinner" aria-hidden="true"></span>
                 } @else {
                   <ion-icon [icon]="icons.languageOutline" aria-hidden="true"></ion-icon>
@@ -30,25 +38,14 @@
             </div>
 
             <div role="status" class="translation-status">
-              @switch (translationPhase()) {
-                @case ('checking') { Checking ChatGPT connection… }
-                @case ('signing-in') { Waiting for ChatGPT sign-in… }
-                @case ('translating') { Finding Ukrainian translations… }
-                @default {
-                  @if (translationOptions().length) { Choose a translation }
-                }
+              @if (translating()) {
+                Finding Ukrainian translations…
+              } @else if (translationOptions().length) {
+                Choose a translation
               }
             </div>
-            @if (translationPhase() === 'signing-in' && !nativeChatGPT) {
-              <button type="button" class="text-button translation-link" (click)="clearTranslation()">Cancel sign-in</button>
-            }
             @if (translationError(); as message) {
-              <p class="translation-error" role="alert">
-                {{ message }}
-                @if (usageLimitReached()) {
-                  <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">View ChatGPT usage</a>
-                }
-              </p>
+              <p class="translation-error" role="alert">{{ message }}</p>
             }
             @if (translationOptions().length) {
               <ul class="translation-options" aria-label="Suggested Ukrainian translations">
@@ -80,48 +77,6 @@
             </button>
           }
         </div>
-      } @else if (settingsOpen()) {
-        <button type="button" class="cancel settings-back" [disabled]="disconnecting()" (click)="closeSettings()">
-          <ion-icon [icon]="icons.chevronBack" aria-hidden="true"></ion-icon>
-          Dictionary
-        </button>
-        <h1 #settingsHeading tabindex="-1">Settings</h1>
-
-        <section class="account-settings" aria-labelledby="chatgpt-heading">
-          <h2 id="chatgpt-heading">ChatGPT</h2>
-          <p #accountStatus class="account-status" role="status" tabindex="-1">
-            @if (checkingConnection()) {
-              Checking ChatGPT connection…
-            } @else if (chatGPTConnection(); as connection) {
-              @if (disconnecting()) {
-                {{ connection.connected ? 'Disconnecting…' : 'Forgetting…' }}
-              } @else if (connection.connected) {
-                Connected
-              } @else if (connection.hasRegistration) {
-                ChatGPT account saved. Request suggestions in the word editor to sign in again.
-              } @else {
-                Disconnected. Request suggestions in the word editor to connect.
-              }
-            } @else {
-              Couldn’t check the ChatGPT connection.
-            }
-          </p>
-          @if (!checkingConnection()) {
-            @if (chatGPTConnection(); as connection) {
-              @if (connection.connected || connection.hasRegistration) {
-                <button type="button" class="action secondary" [disabled]="disconnecting()"
-                  (click)="disconnectChatGPT($event)">
-                  {{ connection.connected ? 'Disconnect ChatGPT' : 'Forget ChatGPT account' }}
-                </button>
-              }
-            } @else {
-              <button type="button" class="action secondary" (click)="checkConnection()">Retry</button>
-            }
-          }
-          @if (accountError(); as message) {
-            <p class="account-error" role="alert">{{ message }}</p>
-          }
-        </section>
       } @else if (tab() === 'practice') {
         <h1>Practice</h1>
         @if (loaded()) {
@@ -171,9 +126,6 @@
       } @else {
         <header class="dictionary-heading">
           <h1>Dictionary</h1>
-          <button #settingsButton type="button" class="settings-button" aria-label="Settings" (click)="openSettings()">
-            <ion-icon [icon]="icons.settingsOutline" aria-hidden="true"></ion-icon>
-          </button>
           @if (loaded() && words().length) {
             <p aria-live="polite">
               @if (query().trim()) {
@@ -226,19 +178,19 @@
         }
       }
 
-      @if (!settingsOpen() && error()) {
+      @if (error()) {
         <div class="storage-error">
           <p role="alert">{{ error() }}</p>
           @if (error().includes('Try again')) {
             <button type="button" class="text-button" (click)="retry()">Retry</button>
           }
         </div>
-      } @else if (!settingsOpen() && !loaded()) {
+      } @else if (!loaded()) {
         <p class="loading" role="status">Loading words…</p>
       }
     </main>
 
-    @if (!editor() && !settingsOpen()) {
+    @if (!editor()) {
       <nav class="bottom-nav" aria-label="Main navigation">
         <button type="button" [attr.aria-current]="tab() === 'practice' ? 'page' : null" (click)="selectTab('practice')">
           <span class="flashcard-icon" aria-hidden="true"><span></span></span>
@@ -255,17 +207,23 @@
     }
     <div class="toast" role="status" [class.visible]="toast()">{{ toast() }}</div>
 
-    <dialog #signInDialog aria-labelledby="sign-in-title" aria-describedby="sign-in-description"
-      (cancel)="$event.preventDefault(); closeSignIn()">
-      <h2 id="sign-in-title">Translate with ChatGPT</h2>
-      <div id="sign-in-description">
-        <p>MyWords sends the English word or phrase to OpenAI when you request suggestions. You can enter your own translation at any time.</p>
-        <p>Suggestions use Luna Medium through your ChatGPT Plus or Pro account and may count toward your ChatGPT usage limits.</p>
-      </div>
-      <div class="dialog-actions sign-in-actions">
-        <button type="button" class="action primary" (click)="continueWithChatGPT()">Continue with ChatGPT</button>
-        <button type="button" class="action secondary" autofocus (click)="closeSignIn()">Cancel</button>
-      </div>
+    <dialog #accessDialog aria-labelledby="access-title" (cancel)="$event.preventDefault(); closeTranslatorSettings()">
+      <h2 id="access-title">Translation Settings</h2>
+      <p>Enter your access code to use Microsoft Translator suggestions on this device.</p>
+      <form class="access-form" (submit)="$event.preventDefault(); saveTranslatorSettings(accessInput.value)">
+        <div class="field">
+          <label for="translator-access">Translation access code</label>
+          <input #accessInput id="translator-access" type="password" autocomplete="off" autocapitalize="none"
+            spellcheck="false" enterkeyhint="done" autofocus (input)="accessError.set('')">
+        </div>
+        @if (accessError(); as message) {
+          <p role="alert">{{ message }}</p>
+        }
+        <div class="dialog-actions">
+          <button type="button" class="action secondary" (click)="closeTranslatorSettings()">Cancel</button>
+          <button type="submit" class="action primary">Save</button>
+        </div>
+      </form>
     </dialog>
 
     <dialog #deleteDialog aria-labelledby="delete-title" aria-describedby="delete-description"
